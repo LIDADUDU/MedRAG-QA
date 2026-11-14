@@ -18,6 +18,16 @@
       <div v-for="(m, i) in messages" :key="i" class="qa-row" :class="m.role">
         <div class="qa-avatar">{{ m.role === 'user' ? '问' : '答' }}</div>
         <div class="qa-col">
+          <div v-if="m.intentLabel || m.shortCircuit" class="qa-tags">
+            <span v-if="m.intentLabel" class="qa-tag qa-tag-intent">
+              🎯 {{ m.intentLabel }}<em v-if="m.intentConfidence"> {{ (m.intentConfidence * 100).toFixed(0) }}%</em>
+            </span>
+            <span v-if="m.shortCircuit" class="qa-tag qa-tag-skip">未检索 · 意图短路</span>
+            <span v-else-if="m.retrievalMeta" class="qa-tag qa-tag-retrieval">
+              检索 {{ m.retrievalMeta.focus }} · {{ m.retrievalMeta.n_candidates }} 候选 → {{ m.knowledges.length }} 条依据
+            </span>
+            <span v-if="m.promptProfile" class="qa-tag qa-tag-level">{{ m.promptProfile.level === 'patient' ? '患者模式' : '医生模式' }}</span>
+          </div>
           <div class="qa-text">{{ m.text }}</div>
           <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
             <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
@@ -82,7 +92,18 @@ const ask = async () => {
       body: JSON.stringify({ question: q, user_level: userLevel.value })
     })
     const data = await resp.json()
-    messages.value.push({ role: 'assistant', text: data.answer || '（无返回内容）', knowledges: data.knowledges || [], reasoning: data.reasoning || null })
+    messages.value.push({
+      role: 'assistant',
+      text: data.answer || '（无返回内容）',
+      knowledges: data.knowledges || [],
+      reasoning: data.reasoning || null,
+      // S2：意图标签、检索策略与受众在前端可见
+      intentLabel: data.intent_label || null,
+      intentConfidence: data.intent_confidence ?? null,
+      shortCircuit: !!data.short_circuit,
+      retrievalMeta: data.retrieval_meta || null,
+      promptProfile: data.prompt_profile || null,
+    })
   } catch (e) {
     messages.value.push({ role: 'assistant', text: '请求出错：' + e.message, knowledges: [], reasoning: null })
   }
@@ -201,6 +222,28 @@ const ask = async () => {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
 }
+
+/* S2：意图 / 检索策略 / 受众标签 */
+.qa-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.qa-tag {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-weight: 500;
+  border: 1px solid transparent;
+}
+.qa-tag em { font-style: normal; opacity: .72; margin-left: 2px; }
+.qa-tag-intent { background: #eef2ff; color: #3730a3; border-color: #dfe3ff; }
+.qa-tag-retrieval { background: #ecfdf5; color: #047857; border-color: #d1fae5; }
+.qa-tag-level { background: #fff7ed; color: #b45309; border-color: #fed7aa; }
+.qa-tag-skip { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; }
 
 .qa-src, .qa-cot {
   margin-top: 10px;

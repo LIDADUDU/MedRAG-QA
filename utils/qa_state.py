@@ -79,6 +79,8 @@ class QAState:
     # ---- ② 检索（S2 全面接管）----
     evidences: List[str] = field(default_factory=list)
     retrieval_s: float = 0.0
+    retrieval_meta: Dict[str, Any] = field(default_factory=dict)  # S2：实际生效的检索策略
+    prompt_profile: Dict[str, Any] = field(default_factory=dict)  # S2：合成的受众 / 偏向摘要
 
     # ---- ③ 组织（S3）----
     draft: str = ""
@@ -124,4 +126,7 @@ class QAState:
             "intent_s": round(self.intent_s, 3),
             "retrieval_plan": self.plan.to_dict() if self.plan else None,
             "short_circuit": self.short_circuit,
+            # ---- S2：检索策略与 Prompt 合成的可观测快照 ----
+            "retrieval_meta": self.retrieval_meta or None,
+            "prompt_profile": self.prompt_profile or None,
         }

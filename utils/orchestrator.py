@@ -1,16 +1,19 @@
-"""轻量自研编排层（S1）。
+"""轻量自研编排层（S1 建立，S2 接入检索与生成执行器）。
 
 评审稿 §3④：metagpt Team 面向线性 SOP 与消息广播，而本系统需要条件路由
 （意图分流）、并行（KG + 文档双路）、回环（审核否决后重检索）。因此 Agent
 层沿用纯函数 fn(state) -> state 的封装范式，编排层不套 metagpt Team；
 流程稳定后再评估是否包装。
 
-本阶段只接入第一个节点（意图中枢）。S2–S4 依次在此追加：
-    ③ retrieval_agent(state)  按 plan 调 query_knowledge / 图扩展 / rerank 阈值
-    ④ composer_agent(state)   结构化 CoT 组织语言
-    ⑤ review_agent(state)     事实核查 / 逻辑一致 / 医学规范 + 否决回环
-当前 ③④ 仍由 utils.generate.answer_question() 单函数承担，由 web/api/main.py
-把它返回的两步轨迹并入 state.reasoning_trace。
+阶段接入状态：
+    ① intent_agent      S1 已接入（唯一决策点）
+    ② retrieval_agent   S2 已接入：见 utils/retrieval.py，按 plan 调 retrieve()
+    ③ generation_agent  S2 已接入：生成执行器（工具层 compose 的薄封装）
+    ④ ComposerAgent     S3 待接入：结构化 CoT（证据 → 推论 → 结论）
+    ⑤ ReviewAgent       S4 待接入：事实核查 / 逻辑一致 / 医学规范 + 否决回环
+    Doc-RAG 双路       S5 待接入：外源文档 + 节点级溯源
+
+S2 起 answer_question() 不再是线上入口，/qa 统一走 run_qa(state, fetcher)。
 """
 import time
 
@@ -21,6 +24,7 @@ from .intent import (
     get_route,
     should_short_circuit,
 )
+from .retrieval import retrieval_agent
 
 
 def intent_agent(state: QAState) -> QAState:
@@ -50,11 +54,46 @@ def intent_agent(state: QAState) -> QAState:
     else:
         state.step(
             f"② 路由：检索方向={route.plan.focus}、top_k={route.plan.top_k}；"
-            f"回复偏向=「{route.profile.answer_skeleton}」。"
+            f"回复偏向=「{route.profile.answer_skeleton}」；受众={state.user_level}。"
         )
     return state
 
 
+def generation_agent(state: QAState, fetcher) -> QAState:
+    """③ 生成执行器：把检索证据 + PromptProfile 交给工具层生成答案。
+
+    S3 将在此节点之前/之上叠加 ComposerAgent，输出结构化 CoT；
+    本阶段只保留一步轨迹，避免与 S3 的职责重叠。
+    """
+    if state.short_circuit:
+        return state
+    t0 = time.time()
+    answer, steps, meta = fetcher.generate_answer(
+        state.question, state.evidences,
+        user_level=state.user_level,
+        profile=state.profile,
+        intent_label=state.intent_label,
+    )
+    state.generation_s = time.time() - t0
+    state.draft = answer
+    state.final = answer
+    state.prompt_profile = meta['prompt_profile']
+    for s in steps:
+        state.step(s)
+    return state
+
+
+def run_qa(state: QAState, fetcher) -> QAState:
+    """S2 完整编排入口：意图 → （短路 | 检索 → 生成）→ 审核占位。"""
+    intent_agent(state)
+    if state.short_circuit:
+        return state
+    retrieval_agent(state, fetcher)
+    generation_agent(state, fetcher)
+    state.step("⑤ 审核：未启用（S4 预留），confidence 暂不计算。")
+    return state
+
+
 def run_intent_phase(state: QAState) -> QAState:
-    """S1 编排入口。后续阶段把它扩展为完整 run_qa(state)。"""
+    """S1 编排入口，保留供消融与单测使用。"""
     return intent_agent(state)

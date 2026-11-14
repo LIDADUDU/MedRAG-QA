@@ -1,16 +1,29 @@
 import os
+import math
+import time
 import faiss
 import numpy as np
 import yaml
+from types import SimpleNamespace
 from langchain_community.llms import Ollama
 from langchain_core.output_parsers import JsonOutputParser, StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from .Rerank import Reranker
 from .Embedding import LoadModel, encode_text
 from .Neo4jEntityFetcher import Neo4jEntityFetcher
+# S2：双受众模板与 Prompt 合成抽到独立工具模块（文本与 P1/S1 逐字一致）
+from .prompts import SYSTEM_PROMPTS as _PROMPTS, build_system_prompt
 
 
 class MedicalKnowledgeFetcher:
+    # 保留类属性，兼容外部对 MedicalKnowledgeFetcher.SYSTEM_PROMPTS 的引用
+    SYSTEM_PROMPTS = _PROMPTS
+
+    # S2：focus → FAISS 候选深度。relation 类需要更多候选供图扩展与 rerank，
+    # entity 类（定义 / 概念）只需少量高相关实体节点。
+    FOCUS_CANDIDATE_K = {"entity": 20, "knowledge": 30, "relation": 40, "none": 0}
+    MAX_CANDIDATE_K = 60
+
     def __init__(self, config_path='config/config.yaml', faiss_index_path=None, metadata_path=None):
         # 加载配置文件
         with open(config_path, 'r') as file:
@@ -38,6 +51,10 @@ class MedicalKnowledgeFetcher:
         self.reranker = Reranker()  # 缓存 reranker，避免每次查询重复加载（性能优化）
 
     def query_knowledge(self, query_text, top_k=3):
+        """原检索实现（P1/S1 路径），保留给根目录 main.py 的图谱检索入口。
+
+        S2 起线上 /qa 改走 retrieve()，本函数不动，便于消融复现。
+        """
         query_vector = encode_text(self.model, self.tokenizer, query_text)
 
         # 执行FAISS查询
@@ -92,98 +109,225 @@ class MedicalKnowledgeFetcher:
 
     # 出题调用已移除
 
-    # P1：双受众 system prompt。intent（S1）决定检索方向与回复偏向，
-    # user_level 只决定术语密度 / 解释深度 / 免责强度，两者正交。
-    SYSTEM_PROMPTS = {
-        "doctor": """
-        你是医学领域的专业教授，请严格依据我提供的知识内容回答用户的问题。
+    # ------------------------------------------------------------------
+    # S2：工具层拆成 retrieve() / generate_answer()，由 Agent 层按 plan 编排。
+    #     四个此前只写在 RetrievalPlan 里、从未生效的维度在此真正落地：
+    #       focus / candidate_k / expand_graph / rerank_threshold
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _plan_value(plan, name, default):
+        """兼容 RetrievalPlan dataclass / dict / None，避免工具层依赖状态层类型。"""
+        if plan is None:
+            return default
+        if isinstance(plan, dict):
+            return plan.get(name, default)
+        return getattr(plan, name, default)
 
-        **回答要求:**
-        - 仅依据提供的知识内容作答，不得添加知识之外的内容
-        - 若提供的知识不足以回答问题，请明确说明"根据现有知识无法回答"，绝不编造
-        - 使用严谨的科学表述，适当标注依据（如"根据知识点…"）
+    def _render_evidence(self, entity, focus, expand_graph):
+        """按 focus 渲染证据文本；expand_graph=False 时不查 Neo4j 关系。"""
+        head = entity[0]
+        name = (head.get('properties') or {}).get('name', '') or ''
+        label = (head.get('labels') or [''])[0]
+        if not expand_graph:
+            return f"{name}\n\n（S2：expand_graph=False，仅取节点名称，不做图扩展）"
 
-        **知识内容:**
-        {knowledge}
-        """,
-        "patient": """
-        你是面向普通患者及家属的医学知识科普助手，请严格依据我提供的知识内容回答。
+        if label == 'entity':
+            ents = self.fetcher.get_entities_by_entities_id(head['id']) or []
+            type_, desc, know, relation = '', '', [], []
+            for e in ents:
+                rel = e.get('relationship', {})
+                rt = rel.get('type')
+                if rt == 'type' and not type_:
+                    type_ = e.get('properties', '')
+                elif rt == 'description' and not desc:
+                    desc = e.get('properties', '')
+                elif rt == 'knowledge':
+                    know.append(e.get('properties', ''))
+                elif rt == 'relation':
+                    relation.append((
+                        e.get('key'),
+                        rel.get('properties', {}).get('relation', ''),
+                        e.get('properties', ''),
+                    ))
+            key = ents[0].get('key', '') if ents else ''
+            base = f"{name}\n\n{key, type_, desc},"
+            if focus == 'entity':
+                return base                       # 定义类：实体名 / 类型 / 描述
+            if focus == 'knowledge':
+                return f"{base}\n相关知识点：{know}"
+            return f"{base}\n相关知识点：{know},\n相关实体：{relation}"
 
-        **回答要求:**
-        - 用日常语言解释，避免或随文解释专业术语，不使用英文缩写与复杂句式
-        - 侧重「这是什么、需要注意什么、什么时候该就医」，少讲机制与分型
-        - 仅依据提供的知识内容作答，不得添加知识之外的内容
-        - 若提供的知识不足以回答问题，请明确说明「根据现有知识无法回答」，绝不编造
-        - 结尾提醒：以下内容仅供健康科普参考，不能替代医生面诊，具体诊疗请咨询专业医师
+        if label == 'knowledge':
+            entities = self.fetcher.get_entities_by_knowledge_id(head['id']) or []
+            parts = []
+            for i in entities:
+                ent = self.fetcher.get_entities_by_entities_id(i['id']) or []
+                if not ent:
+                    continue
+                key = ent[0].get('key', '')
+                type_, desc = '', ''
+                for e in ent:
+                    rt = e.get('relationship', {}).get('type')
+                    if rt == 'type' and not type_:
+                        type_ = e.get('properties', '')
+                    elif rt == 'description' and not desc:
+                        desc = e.get('properties', '')
+                parts.append(f'{key, desc, type_}')
+            return f"{name}\n\n" + ''.join(parts)
 
-        **知识内容:**
-        {knowledge}
-        """,
-    }
+        return f"{name}\n\n{head.get('properties', {})}"
 
-    def answer_question(self, question, user_level="doctor", top_k=3,
-                        intent=None, intent_label=None, intent_bias=None,
-                        return_meta=False):
-        """QA 问答：GraphRAG 检索 + LLM 严格依据检索知识作答
-        P1：user_level 双受众；S1：由意图中枢注入 top_k 与回复偏向。
-        top_k                              —— RetrievalPlan.top_k（S1 生效的检索方向差异）
-        intent / intent_label / intent_bias —— S1 意图中枢的路由结果
-        return_meta=True 时返回 (答案文本, 依据知识列表, meta)
-        注意：本函数不依赖 QAState，保持在工具层；轨迹由编排层组装。
+    def retrieve(self, query_text, plan=None):
+        """S2 KG-RAG 工具：按 RetrievalPlan 检索，返回 (evidences, meta)。
+
+        rerank 分数经 sigmoid 归一化后再与阈值比较；若阈值过滤后不足 top_k，
+        自动回退为按分数取满并在 meta 标记 threshold_relaxed —— 绝不返回 0 依据
+        （0 依据会让生成端直接声明「无法回答」，属于线上回归）。
         """
-        level = user_level if user_level in self.SYSTEM_PROMPTS else "doctor"
-        import time as _time
-        _t0 = _time.time()
-        top_k = max(1, min(int(top_k or 3), 30))   # 防御：FAISS 候选上限为 30
-        knowledges = self.query_knowledge(question, top_k=top_k)
-        _t1 = _time.time()
-        knowledge_text = "\n\n".join(knowledges)
+        focus = str(self._plan_value(plan, 'focus', 'entity') or 'entity')
+        top_k = max(1, min(int(self._plan_value(plan, 'top_k', 3) or 3), 30))
+        expand_graph = bool(self._plan_value(plan, 'expand_graph', True))
+        threshold = self._plan_value(plan, 'rerank_threshold', None)
+        candidate_k = min(int(self.FOCUS_CANDIDATE_K.get(focus, 30)), self.MAX_CANDIDATE_K)
+        candidate_k = max(top_k, candidate_k)
 
-        system_content = self.SYSTEM_PROMPTS[level]
-        # S1：意图中枢注入回复偏向（与 user_level 正交：intent 决定回答骨架，
-        # user_level 决定术语密度 / 解释深度 / 免责强度）
-        if intent_bias:
-            system_content += (
-                "\n\n        **意图与回复偏向（S1 意图中枢注入）:**\n"
-                f"        问题类型：{intent_label or intent or '通用'}\n"
-                f"        {intent_bias}\n"
-            )
+        meta = {
+            'focus': focus, 'top_k': top_k, 'candidate_k': candidate_k,
+            'expand_graph': expand_graph, 'rerank_threshold': threshold,
+            'n_candidates': 0, 'label_mix': {}, 'n_passages': 0,
+            'n_kept': 0, 'threshold_relaxed': False,
+            'score_min': None, 'score_max': None,
+        }
+        if focus == 'none' or candidate_k <= 0:
+            return [], meta
 
+        query_vector = encode_text(self.model, self.tokenizer, query_text)
+        k = max(1, min(candidate_k, self.loaded_index.ntotal))
+        D, I = self.loaded_index.search(np.array(query_vector, dtype=np.float32), k=k)
+
+        candidates, label_mix = [], {}
+        for i in I[0]:
+            if i < 0:
+                continue
+            entity = self.fetcher.get_entity_by_id(self.loaded_ids[i])
+            if not entity:
+                continue
+            label = (entity[0].get('labels') or ['unknown'])[0]
+            label_mix[label] = label_mix.get(label, 0) + 1
+            candidates.append((label, entity))
+        meta['n_candidates'] = len(candidates)
+        meta['label_mix'] = label_mix
+
+        # 稳定排序：同类内保持 FAISS 距离序；relation 不做类型偏好（两类都要）
+        if focus == 'entity':
+            candidates.sort(key=lambda x: 0 if x[0] == 'entity' else 1)
+        elif focus == 'knowledge':
+            candidates.sort(key=lambda x: 0 if x[0] == 'knowledge' else 1)
+
+        passages = []
+        for label, entity in candidates:
+            text = self._render_evidence(entity, focus, expand_graph)
+            if text and text.strip():
+                passages.append(text)
+        meta['n_passages'] = len(passages)
+        if not passages:
+            return [], meta
+
+        scored = self.reranker.rerank(query_text, passages, len(passages))
+        normed = []
+        for text, score in scored:
+            s = max(-30.0, min(30.0, float(score)))
+            normed.append((text, 1.0 / (1.0 + math.exp(-s))))
+
+        if threshold is not None:
+            kept = [x for x in normed if x[1] >= float(threshold)]
+        else:
+            kept = list(normed)
+        want = min(top_k, len(normed))
+        if len(kept) < want:
+            kept = normed[:want]
+            meta['threshold_relaxed'] = True
+        selected = [t for t, _ in kept[:want]]
+        meta['n_kept'] = len(selected)
+        if normed:
+            scores = [s for _, s in normed]
+            meta['score_min'] = round(min(scores), 3)
+            meta['score_max'] = round(max(scores), 3)
+        return selected[::-1], meta   # 与 query_knowledge 一致：最高分置于末尾
+
+    def generate_answer(self, question, knowledges, user_level='doctor',
+                        profile=None, intent_label=None):
+        """S2 生成执行器（工具层）。S3 将在此之上叠加 ComposerAgent 结构化 CoT。"""
+        t0 = time.time()
+        system_content, prompt_meta = build_system_prompt(user_level, profile, intent_label)
         prompt_template = ChatPromptTemplate.from_messages(
             [("system", system_content), ("user", "{question}")]
         )
         model = Ollama(model="qwen2.5", temperature=0.0)
-        parser = StrOutputParser()
-        chain = prompt_template | model | parser
-        response = chain.invoke({"knowledge": knowledge_text, "question": question})
-        _t2 = _time.time()
-        # S1：本执行器只产出 ③④ 两步轨迹；①② 由意图中枢写入 QAState，
-        # ⑤ 由 S4 审核填充，编排层把它们拼成完整可审计轨迹。
-        _evidence = " | ".join(
-            (k.strip().splitlines() or [""])[0][:32] for k in knowledges
-        ) or "（无命中依据）"
+        chain = prompt_template | model | StrOutputParser()
+        response = chain.invoke({
+            "knowledge": "\n\n".join(knowledges),
+            "question": question,
+        })
+        generation_s = time.time() - t0
         steps = [
-            f"③ 检索：方向={intent_label or intent or '通用'}（top_k={top_k}），"
-            f"FAISS top30 → Neo4j 图扩展 → rerank，命中 {len(knowledges)} 条依据：{_evidence}；",
-            f"④ 生成：受众={level}，按「{intent_label or '按依据组织'}」骨架，"
+            f"④ 生成：受众={prompt_meta['level']}，按「{prompt_meta['skeleton']}」骨架，"
             "严格依据所提供知识作答，知识不足时声明无法回答，不引入外部知识；",
         ]
+        return response, steps, {
+            'generation_s': round(generation_s, 2),
+            'n_knowledges': len(knowledges),
+            'prompt_profile': prompt_meta,
+        }
+
+    def answer_question(self, question, user_level="doctor", top_k=3,
+                        intent=None, intent_label=None, intent_bias=None,
+                        return_meta=False):
+        """兼容封装：P1/S1 的签名与返回结构完全不变。
+
+        S2 起线上 /qa 改走 utils.orchestrator.run_qa → retrieve() + generate_answer()；
+        本方法沿用旧检索实现（query_knowledge），供遗留脚本与消融复现使用。
+        """
+        t0 = time.time()
+        top_k = max(1, min(int(top_k or 3), 30))
+        knowledges = self.query_knowledge(question, top_k=top_k)
+        t1 = time.time()
+        profile = SimpleNamespace(
+            answer_skeleton=intent_label or "按依据组织",
+            bias=intent_bias or "",
+        )
+        answer, steps, gmeta = self.generate_answer(
+            question, knowledges, user_level=user_level,
+            profile=profile, intent_label=intent_label,
+        )
+        t2 = time.time()
+        evidence = " | ".join(
+            (k.strip().splitlines() or [""])[0][:32] for k in knowledges
+        ) or "（无命中依据）"
+        all_steps = [
+            f"③ 检索：方向={intent_label or intent or '通用'}（top_k={top_k}），"
+            f"FAISS top30 → Neo4j 图扩展 → rerank，命中 {len(knowledges)} 条依据：{evidence}；",
+        ] + steps
         meta = {
-            "retrieval_s": round(_t1-_t0,2), "generation_s": round(_t2-_t1,2),
-            "total_s": round(_t2-_t0,2), "n_knowledges": len(knowledges),
-            # ---- P1 冻结的扩展字段（语义不变）----
-            "reasoning": " ".join(steps),  # S1：仅本执行器两步；完整轨迹见 QAState
-            "intent": intent,             # S1：真值由意图中枢传入
-            "user_level": level,
-            "confidence": None,           # S4 审核闭环填充
-            "traceability": None,         # S5 双路 RAG / 节点溯源填充
-            # ---- S1 新增 ----
-            "steps": steps,
+            "retrieval_s": round(t1 - t0, 2),
+            "generation_s": gmeta['generation_s'],
+            "total_s": round(t2 - t0, 2),
+            "n_knowledges": len(knowledges),
+            # P1 冻结的扩展字段（语义不变）
+            "reasoning": " ".join(all_steps),
+            "intent": intent,
+            "user_level": gmeta['prompt_profile']['level'],
+            "confidence": None,          # S4 审核闭环填充
+            "traceability": None,        # S5 双路 RAG / 节点溯源填充
+            # S1 新增
+            "steps": all_steps,
             "top_k": top_k,
+            # S2 新增
+            "prompt_profile": gmeta['prompt_profile'],
         }
         if return_meta:
-            return response, knowledges, meta
-        return response, knowledges
+            return answer, knowledges, meta
+        return answer, knowledges
 
 
 if __name__ == "__main__":
