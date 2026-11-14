@@ -121,18 +121,33 @@ class MedicalKnowledgeFetcher:
         """,
     }
 
-    def answer_question(self, question, user_level="doctor", return_meta=False):
-        """QA 问答：GraphRAG 检索 + LLM 严格依据检索知识作答（P1 增加双受众）
-        user_level: doctor=专业模式 / patient=通俗模式
-        return_meta=True 时返回 (答案文本, 依据知识列表, meta)"""
+    def answer_question(self, question, user_level="doctor", top_k=3,
+                        intent=None, intent_label=None, intent_bias=None,
+                        return_meta=False):
+        """QA 问答：GraphRAG 检索 + LLM 严格依据检索知识作答
+        P1：user_level 双受众；S1：由意图中枢注入 top_k 与回复偏向。
+        top_k                              —— RetrievalPlan.top_k（S1 生效的检索方向差异）
+        intent / intent_label / intent_bias —— S1 意图中枢的路由结果
+        return_meta=True 时返回 (答案文本, 依据知识列表, meta)
+        注意：本函数不依赖 QAState，保持在工具层；轨迹由编排层组装。
+        """
         level = user_level if user_level in self.SYSTEM_PROMPTS else "doctor"
         import time as _time
         _t0 = _time.time()
-        knowledges = self.query_knowledge(question)
+        top_k = max(1, min(int(top_k or 3), 30))   # 防御：FAISS 候选上限为 30
+        knowledges = self.query_knowledge(question, top_k=top_k)
         _t1 = _time.time()
         knowledge_text = "\n\n".join(knowledges)
 
         system_content = self.SYSTEM_PROMPTS[level]
+        # S1：意图中枢注入回复偏向（与 user_level 正交：intent 决定回答骨架，
+        # user_level 决定术语密度 / 解释深度 / 免责强度）
+        if intent_bias:
+            system_content += (
+                "\n\n        **意图与回复偏向（S1 意图中枢注入）:**\n"
+                f"        问题类型：{intent_label or intent or '通用'}\n"
+                f"        {intent_bias}\n"
+            )
 
         prompt_template = ChatPromptTemplate.from_messages(
             [("system", system_content), ("user", "{question}")]
@@ -142,28 +157,29 @@ class MedicalKnowledgeFetcher:
         chain = prompt_template | model | parser
         response = chain.invoke({"knowledge": knowledge_text, "question": question})
         _t2 = _time.time()
-        # P1：可审计轨迹占位（S3 将替换为多 Agent reasoning_trace）。
-        # 单行结构化文本，保证前端 QAPage.vue 的插值可直接展示。
+        # S1：本执行器只产出 ③④ 两步轨迹；①② 由意图中枢写入 QAState，
+        # ⑤ 由 S4 审核填充，编排层把它们拼成完整可审计轨迹。
         _evidence = " | ".join(
             (k.strip().splitlines() or [""])[0][:32] for k in knowledges
         ) or "（无命中依据）"
-        reasoning = (
-            "[P1 可审计轨迹 v0｜S3 将替换为多 Agent reasoning_trace] "
-            f"① 受众={level}：决定术语密度与免责强度；"
-            "② 意图判断：未启用（S1 预留），当前所有问题走同一检索路径；"
-            f"③ 检索：FAISS top30 → Neo4j 图扩展 → rerank，命中 {len(knowledges)} 条依据：{_evidence}；"
-            "④ 生成：严格依据所提供知识作答，知识不足时声明无法回答，不引入外部知识；"
-            "⑤ 审核：未启用（S4 预留），confidence 暂不计算。"
-        )
+        steps = [
+            f"③ 检索：方向={intent_label or intent or '通用'}（top_k={top_k}），"
+            f"FAISS top30 → Neo4j 图扩展 → rerank，命中 {len(knowledges)} 条依据：{_evidence}；",
+            f"④ 生成：受众={level}，按「{intent_label or '按依据组织'}」骨架，"
+            "严格依据所提供知识作答，知识不足时声明无法回答，不引入外部知识；",
+        ]
         meta = {
             "retrieval_s": round(_t1-_t0,2), "generation_s": round(_t2-_t1,2),
             "total_s": round(_t2-_t0,2), "n_knowledges": len(knowledges),
-            # ---- P1：扩展字段全部进入日志结构（字段存在即契约冻结）----
-            "reasoning": reasoning,   # P1 简版可审计轨迹；S3 换为 reasoning_trace
-            "intent": None,           # S1 意图中枢填充
-            "user_level": level,      # P1：真实落盘
-            "confidence": None,       # S4 审核闭环填充
-            "traceability": None,     # S5 双路 RAG / 节点溯源填充
+            # ---- P1 冻结的扩展字段（语义不变）----
+            "reasoning": " ".join(steps),  # S1：仅本执行器两步；完整轨迹见 QAState
+            "intent": intent,             # S1：真值由意图中枢传入
+            "user_level": level,
+            "confidence": None,           # S4 审核闭环填充
+            "traceability": None,         # S5 双路 RAG / 节点溯源填充
+            # ---- S1 新增 ----
+            "steps": steps,
+            "top_k": top_k,
         }
         if return_meta:
             return response, knowledges, meta

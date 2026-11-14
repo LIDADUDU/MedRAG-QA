@@ -15,6 +15,10 @@ from neo4j import GraphDatabase
 
 from utils.generate import MedicalKnowledgeFetcher
 
+# S1 意图中枢：共享状态 + 轻量编排（见 11.14 架构设计评审）
+from utils.qa_state import QAState
+from utils.orchestrator import run_intent_phase
+
 # 忽略 DeprecationWarning
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -187,34 +191,74 @@ class QARequest(BaseModel):
 
 @app.post("/qa")
 async def qa_endpoint(request: QARequest):
-    """QA 问答接口（改造 QA）：提问 -> GraphRAG 检索 -> LLM 依据知识作答
-    详版日志：提问/依据知识/回答/分阶段耗时 -> logs/qa_log.jsonl"""
-    import time as _time, json as _json, datetime as _dt
+    """QA 问答接口（S1 意图中枢）。
+
+    流程：意图中枢（分类 + 路由 + 非医学短路）→ 检索与生成 → 落盘。
+    意图是流程第一个节点、唯一决策点；短路时不触发检索与 LLM。
+    详版日志：提问 / 依据知识 / 回答 / 分阶段耗时 / 意图轨迹 -> logs/qa_log.jsonl
+    """
+    import json as _json, datetime as _dt, time as _time
     try:
-        f = _get_fetcher()
+        t0 = _time.time()
         level = request.user_level if request.user_level in ("doctor", "patient") else "doctor"
-        answer, knowledges, meta = f.answer_question(
-            request.question, user_level=level, return_meta=True
-        )
+        state = QAState(question=request.question, user_level=level)
+        run_intent_phase(state)          # ① 意图中枢（唯一决策点）
+
+        plan = state.plan
+        if state.short_circuit:
+            answer, knowledges, meta = state.final, [], None
+        else:
+            f = _get_fetcher()
+            answer, knowledges, meta = f.answer_question(
+                request.question, user_level=level,
+                top_k=plan.top_k if plan else 3,
+                intent=state.intent,
+                intent_label=state.intent_label,
+                intent_bias=state.profile.bias if state.profile else None,
+                return_meta=True,
+            )
+            state.evidences = knowledges
+            state.retrieval_s = meta["retrieval_s"]
+            state.generation_s = meta["generation_s"]
+            state.draft = answer
+            state.reasoning_trace.extend(meta["steps"])
+        state.final = answer
+        state.step("⑤ 审核：未启用（S4 预留），confidence 暂不计算。")
+
         rec = {
             "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "question": request.question,
             "user_level": level,
             "knowledges": knowledges,
             "answer": answer,
-            "retrieval_s": meta["retrieval_s"], "generation_s": meta["generation_s"],
-            "total_s": meta["total_s"], "n_knowledges": meta["n_knowledges"],
-            # P1：扩展字段全量落盘（intent/confidence/traceability 属 S1/S4/S5，暂为 None）
-            "reasoning": meta["reasoning"],
-            "intent": meta["intent"],
-            "confidence": meta["confidence"],
-            "traceability": meta["traceability"],
+            "retrieval_s": meta["retrieval_s"] if meta else 0.0,
+            "generation_s": meta["generation_s"] if meta else 0.0,
+            "total_s": round(_time.time() - t0, 2),
+            "n_knowledges": len(knowledges),
+            # P1 冻结的扩展字段（语义不变；S1 起 reasoning 为完整可审计轨迹）
+            "reasoning": state.reasoning,
+            "intent": None,          # 由 state.to_log_fields() 覆盖为真值
+            "confidence": None,      # S4 审核闭环填充
+            "traceability": None,    # S5 双路 RAG / 节点溯源填充
         }
+        rec.update(state.to_log_fields())   # S1：intent 真值 + 可观测补充字段
         log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
         with open(log_path, 'a', encoding='utf-8') as fp:
             fp.write(_json.dumps(rec, ensure_ascii=False) + '\n')
-        logger.info(f"QA完成: 问题='{request.question[:30]}' 依据{meta['n_knowledges']}条 检索{meta['retrieval_s']}s 生成{meta['generation_s']}s 总{meta['total_s']}s")
-        return {"answer": answer, "knowledges": knowledges, "reasoning": meta["reasoning"]}
+        logger.info(
+            f"QA完成: 问题='{request.question[:30]}' 意图={state.intent}"
+            f"({state.intent_label}/{state.intent_result.method}) 短路={state.short_circuit}"
+            f" 依据{len(knowledges)}条 总{rec['total_s']}s"
+        )
+        return {
+            "answer": answer,
+            "knowledges": knowledges,
+            "reasoning": state.reasoning,
+            "intent": state.intent,
+            "intent_label": state.intent_label,
+            "intent_confidence": state.intent_result.confidence,
+            "trace_id": state.trace_id,
+        }
     except Exception as e:
         logger.error(f"QA 问答出错: {str(e)}")
         raise HTTPException(status_code=500, detail=f"QA 失败: {str(e)}")
