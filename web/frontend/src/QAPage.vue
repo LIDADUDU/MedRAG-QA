@@ -1,0 +1,297 @@
+<template>
+  <div class="qa-page">
+    <header class="qa-topbar">
+      <div class="qa-topbar-title">医学知识问答</div>
+      <select v-model="userLevel" class="qa-mode" name="user-level" title="切换回答风格">
+        <option value="doctor">医生模式</option>
+        <option value="patient">患者模式</option>
+      </select>
+    </header>
+
+    <div class="qa-chat" ref="msgBox">
+      <div class="qa-welcome" v-if="messages.length <= 1">
+        <div class="qa-logo">⚕</div>
+        <h2>有什么医学问题可以帮您？</h2>
+        <p>基于医学知识图谱的可信问答 · 严格依据检索知识作答</p>
+      </div>
+
+      <div v-for="(m, i) in messages" :key="i" class="qa-row" :class="m.role">
+        <div class="qa-avatar">{{ m.role === 'user' ? '问' : '答' }}</div>
+        <div class="qa-col">
+          <div class="qa-text">{{ m.text }}</div>
+          <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
+            <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
+            <div class="qa-src-item" v-for="(k, j) in m.knowledges" :key="j">{{ k }}</div>
+          </details>
+          <details v-if="m.reasoning" class="qa-cot">
+            <summary>🧠 推理过程</summary>
+            <div class="qa-cot-body">{{ m.reasoning }}</div>
+          </details>
+        </div>
+      </div>
+
+      <div v-if="loading" class="qa-row assistant">
+        <div class="qa-avatar">答</div>
+        <div class="qa-col"><div class="qa-text qa-thinking">正在检索知识并思考…</div></div>
+      </div>
+    </div>
+
+    <footer class="qa-composer">
+      <div class="qa-input-pill">
+        <input
+          v-model="question"
+          :disabled="loading"
+          placeholder="输入医学问题，回车发送…"
+          name="qa-question"
+          @keyup.enter="ask"
+        />
+        <button class="qa-send" :disabled="loading || !question.trim()" @click="ask" title="发送">
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+        </button>
+      </div>
+      <div class="qa-note">⚕ 本系统基于知识图谱检索生成，仅供参考，不构成医疗建议，请遵医嘱</div>
+    </footer>
+  </div>
+</template>
+
+<script setup>
+import { ref, nextTick } from 'vue'
+const API_BASE_URL = ''
+const question = ref('')
+const loading = ref(false)
+const msgBox = ref(null)
+const userLevel = ref('doctor')
+const messages = ref([
+  { role: 'assistant', text: '你好，我是医学问答助手。提问后我会先检索医学知识图谱，再严格依据检索到的知识作答，并给出依据。', knowledges: [], reasoning: null }
+])
+const scrollBottom = async () => {
+  await nextTick()
+  if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight
+}
+const ask = async () => {
+  const q = question.value.trim()
+  if (!q || loading.value) return
+  messages.value.push({ role: 'user', text: q, knowledges: [], reasoning: null })
+  question.value = ''
+  loading.value = true
+  await scrollBottom()
+  try {
+    const resp = await fetch(`${API_BASE_URL}/qa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: q, user_level: userLevel.value })
+    })
+    const data = await resp.json()
+    messages.value.push({ role: 'assistant', text: data.answer || '（无返回内容）', knowledges: data.knowledges || [], reasoning: data.reasoning || null })
+  } catch (e) {
+    messages.value.push({ role: 'assistant', text: '请求出错：' + e.message, knowledges: [], reasoning: null })
+  }
+  loading.value = false
+  await scrollBottom()
+}
+</script>
+
+<style scoped>
+.qa-page {
+  height: calc(100vh - 70px);
+  display: flex;
+  flex-direction: column;
+  background: #f7f8fa;
+}
+.qa-topbar {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 32px;
+  background: #fff;
+  border-bottom: 1px solid #e5e9f0;
+}
+.qa-topbar-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: #1e40af;
+}
+.qa-mode {
+  padding: 8px 14px;
+  border: 1px solid #dde3ec;
+  border-radius: 10px;
+  background: #f7f9fc;
+  color: #475569;
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+.qa-mode:focus { border-color: #1e40af; }
+
+.qa-chat {
+  flex: 1;
+  overflow-y: auto;
+  padding: 32px 32px 16px;
+}
+.qa-welcome {
+  text-align: center;
+  padding: 70px 20px 50px;
+}
+.qa-logo {
+  font-size: 56px;
+  margin-bottom: 18px;
+}
+.qa-welcome h2 {
+  font-size: 25px;
+  color: #1e293b;
+  margin: 0 0 12px;
+  font-weight: 700;
+}
+.qa-welcome p {
+  color: #7c8798;
+  font-size: 14.5px;
+  margin: 0;
+}
+
+.qa-row {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 26px;
+}
+.qa-row.user { flex-direction: row-reverse; }
+.qa-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+}
+.qa-row.assistant .qa-avatar { background: #1e40af; }
+.qa-row.user .qa-avatar { background: #64748b; }
+.qa-col { max-width: 74%; }
+.qa-row.user .qa-col { text-align: right; }
+
+.qa-text {
+  padding: 15px 20px;
+  border-radius: 16px;
+  font-size: 14.5px;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+  display: inline-block;
+}
+.qa-row.assistant .qa-text {
+  background: #fff;
+  color: #1e293b;
+  border-top-left-radius: 4px;
+  box-shadow: 0 2px 12px rgba(30, 64, 175, 0.06);
+}
+.qa-row.user .qa-text {
+  background: #1e40af;
+  color: #fff;
+  border-top-right-radius: 4px;
+}
+.qa-thinking {
+  color: #1e40af;
+  animation: qaPulse 1.4s ease-in-out infinite;
+}
+@keyframes qaPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.qa-src, .qa-cot {
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.qa-src summary, .qa-cot summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+}
+.qa-src summary { color: #1e40af; }
+.qa-cot summary { color: #7c3aed; }
+.qa-src-item {
+  margin-top: 8px;
+  padding: 11px 14px;
+  background: #f1f5f9;
+  border-left: 3px solid #1e40af;
+  border-radius: 0 10px 10px 0;
+  color: #475569;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.qa-cot-body {
+  margin-top: 6px;
+  padding: 11px 14px;
+  background: #f5f3ff;
+  border-radius: 10px;
+  color: #5b21b6;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.qa-composer {
+  flex-shrink: 0;
+  padding: 14px 32px 18px;
+  background: #f7f8fa;
+}
+.qa-input-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1.5px solid #dde3ec;
+  border-radius: 26px;
+  padding: 8px 8px 8px 22px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.qa-input-pill:focus-within {
+  border-color: #1e40af;
+  box-shadow: 0 4px 20px rgba(30, 64, 175, 0.10);
+}
+.qa-input-pill input {
+  flex: 1;
+  border: none;
+  outline: none;
+  font-size: 14.5px;
+  background: transparent;
+  color: #1e293b;
+}
+.qa-send {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: #1e40af;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s, transform 0.1s;
+}
+.qa-send:hover:not(:disabled) { background: #1e3a8a; }
+.qa-send:active:not(:disabled) { transform: scale(0.94); }
+.qa-send:disabled { background: #b0bec5; cursor: not-allowed; }
+.qa-note {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 11.5px;
+  color: #b0bec5;
+}
+
+@media (max-width: 992px) {
+  .qa-page { height: calc(100vh - 56px); }
+}
+@media (max-width: 768px) {
+  .qa-topbar { padding: 14px 16px; }
+  .qa-topbar-title { font-size: 17px; }
+  .qa-chat { padding: 18px 14px 10px; }
+  .qa-col { max-width: 82%; }
+  .qa-composer { padding: 10px 14px 14px; }
+}
+</style>

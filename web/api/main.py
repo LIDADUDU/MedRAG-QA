@@ -1,0 +1,330 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import List, Dict, Optional
+import json
+import os
+import yaml
+import re
+from metagpt.logs import logger
+from metagpt.roles import Role  # 先加载 roles，规避 metagpt 循环导入（同 main.py，见复现记录错误22）
+from metagpt.team import Team
+import asyncio
+from functools import lru_cache
+from neo4j import GraphDatabase
+
+from utils.generate import MedicalKnowledgeFetcher
+
+# 忽略 DeprecationWarning
+import warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+# 初始化 FastAPI 应用
+app = FastAPI(title="Medical Knowledge API")
+
+# 配置 CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 初始化知识获取器
+fetcher = MedicalKnowledgeFetcher()
+
+# Neo4j配置
+# 【改造·配置归一化】Neo4j 凭证统一从 config/config.yaml 读取（根治双轨配置，见错误25）
+_cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'config', 'config.yaml')
+with open(_cfg_path, 'r', encoding='utf-8') as _cfgf:
+    _cfg = yaml.safe_load(_cfgf)
+NEO4J_URI = f"bolt://{_cfg['neo4j']['host']}:{_cfg['neo4j']['port']}"
+NEO4J_USER = _cfg['neo4j']['user']
+NEO4J_PASSWORD = _cfg['neo4j']['password']
+
+# 定义请求和响应模型
+class KeywordRequest(BaseModel):
+    keyword: str
+
+class KeywordResponse(BaseModel):
+    keywords: List[str]
+
+class GraphSearchRequest(BaseModel):
+    keyword: str
+
+class Node(BaseModel):
+    name: str
+    category: str
+    value: Optional[int] = 1
+    symbolSize: Optional[int] = 50
+    color: Optional[str] = None
+    isBaseNode: bool = False
+
+class Link(BaseModel):
+    source: str
+    target: str
+    label: Optional[str] = None
+
+class GraphResponse(BaseModel):
+    nodes: List[Node]
+    links: List[Link]
+
+# 从知识清洗结果中提取结构化的知识点列表
+def extract_knowledge_list(raw_knowledge_text):
+    if raw_knowledge_text is None:
+        logger.warning("清洗结果为 None，按空文本处理（改造B-3容错）")
+        raw_knowledge_text = ""
+    logger.info("开始提取知识点列表...")
+    # 正则表达式匹配 JSON 格式的知识点
+    pattern = r'```json(.*?)```'
+    matches = re.findall(pattern, raw_knowledge_text, re.DOTALL)
+    
+    if matches:
+        logger.info(f"找到 {len(matches)} 个JSON块")
+        # 第一个智能体（知识清洗）的输出通常在第一个JSON块
+        try:
+            knowledge_data = json.loads(matches[0].strip())
+            if isinstance(knowledge_data, dict) and "knowledge" in knowledge_data:
+                knowledge_list = knowledge_data["knowledge"]
+                if isinstance(knowledge_list, list):
+                    logger.info("成功提取知识点列表")
+                    return knowledge_list
+                else:
+                    logger.warning("knowledge字段不是列表类型，转换为列表")
+                    return [str(knowledge_list)]
+        except json.JSONDecodeError as e:
+            logger.error(f"知识点JSON解析错误: {e}")
+    
+    logger.warning("未找到结构化的知识点数据，将原始文本转换为列表")
+    return [raw_knowledge_text]
+
+# 从智能体输出中提取试题JSON
+def extract_question_from_output(output_text):
+    if output_text is None:
+        logger.warning("出题输出为 None，按空文本处理（改造B-3容错）")
+        output_text = ""
+    logger.info("开始提取试题JSON...")
+    # 尝试匹配独立的JSON块（特别是在输出最后部分）
+    json_pattern = r'```json\s*(.*?)\s*```'
+    matches = re.findall(json_pattern, output_text, re.DOTALL)
+    
+    if matches:
+        logger.info(f"找到 {len(matches)} 个JSON块")
+        # 第二个智能体（试题生成）的输出通常在最后一个JSON块
+        last_json = matches[-1].strip()
+        try:
+            question_data = json.loads(last_json)
+            # 检查是否是试题格式
+            if isinstance(question_data, dict):
+                # 处理嵌套的questions数组格式
+                if 'questions' in question_data and isinstance(question_data['questions'], list) and len(question_data['questions']) > 0:
+                    logger.info("找到嵌套的questions数组，提取第一个问题")
+                    first_question = question_data['questions'][0]
+                    # 合并topic和question
+                    if 'topic' in question_data:
+                        first_question['topic'] = question_data['topic'] + '\n' + first_question.get('question', '')
+                    return first_question
+                # 处理直接试题格式
+                elif ('topic' in question_data or 'question' in question_data) and 'options' in question_data:
+                    logger.info("找到直接试题格式")
+                    return question_data
+                else:
+                    logger.warning(f"JSON块格式不符合预期: {question_data.keys()}")
+        except json.JSONDecodeError as e:
+            logger.error(f"试题JSON解析失败: {e}")
+    
+    # 如果上述方法失败，尝试使用更宽松的正则表达式查找
+    try:
+        # 查找包含试题特征的JSON对象
+        json_like = re.search(r'\{\s*"topic".*?\}|\{\s*"question".*?\}', output_text, re.DOTALL)
+        if json_like:
+            question_data = json.loads(json_like.group(0))
+            if isinstance(question_data, dict) and (
+                    'topic' in question_data or 
+                    'question' in question_data
+                ) and 'options' in question_data:
+                logger.info("使用宽松模式成功提取到试题")
+                return question_data
+    except (json.JSONDecodeError, AttributeError) as e:
+        logger.error(f"宽松模式提取失败: {e}")
+    
+    logger.error("未能从输出中提取有效的试题JSON")
+    return None
+
+# 标准化试题格式
+def standardize_question_format(question_data):
+    logger.info("开始标准化试题格式...")
+    if not isinstance(question_data, dict):
+        logger.error(f"试题数据格式不符合预期: {type(question_data)}")
+        return None
+    
+    # 检查必要字段
+    required_fields = {
+        'topic': question_data.get('topic', question_data.get('question', '')),
+        'options': question_data.get('options', {}),
+        'answer': question_data.get('answer', ''),
+        'parse': question_data.get('parse', question_data.get('analysis', 
+                 question_data.get('explanation', '')))
+    }
+    
+    # 验证必要字段
+    if not required_fields['topic'] or not required_fields['options'] or not required_fields['answer']:
+        logger.error(f"试题缺少必要字段: {required_fields}")
+        return None
+    
+    logger.info("试题格式标准化成功")
+    return required_fields
+
+# 获取知识点和生成试题（一站式接口）
+def _get_fetcher():
+    """返回全局知识获取器实例（重建于出题剔除时误删，原带 lru_cache）"""
+    return fetcher
+
+class QARequest(BaseModel):
+    question: str
+    user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（可扩展字段）
+
+@app.post("/qa")
+async def qa_endpoint(request: QARequest):
+    """QA 问答接口（改造 QA）：提问 -> GraphRAG 检索 -> LLM 依据知识作答
+    详版日志：提问/依据知识/回答/分阶段耗时 -> logs/qa_log.jsonl"""
+    import time as _time, json as _json, datetime as _dt
+    try:
+        f = _get_fetcher()
+        answer, knowledges, meta = f.answer_question(request.question, return_meta=True)
+        rec = {
+            "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "question": request.question,
+            "knowledges": knowledges,
+            "answer": answer,
+            "retrieval_s": meta["retrieval_s"], "generation_s": meta["generation_s"],
+            "total_s": meta["total_s"], "n_knowledges": meta["n_knowledges"],
+        }
+        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
+        with open(log_path, 'a', encoding='utf-8') as fp:
+            fp.write(_json.dumps(rec, ensure_ascii=False) + '\n')
+        logger.info(f"QA完成: 问题='{request.question[:30]}' 依据{meta['n_knowledges']}条 检索{meta['retrieval_s']}s 生成{meta['generation_s']}s 总{meta['total_s']}s")
+        return {"answer": answer, "knowledges": knowledges}
+    except Exception as e:
+        logger.error(f"QA 问答出错: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"QA 失败: {str(e)}")
+
+def get_node_color(category):
+    """根据节点类别返回颜色"""
+    color_map = {
+        "知识点": "#1976d2",
+        "疾病": "#ef4444",
+        "症状": "#22c55e",
+        "药物": "#f59e0b",
+        "entity": "#1976d2",
+        "knowledge": "#8b5cf6",
+    }
+    return color_map.get(category, "#64748b")
+
+@app.post("/graph/search")
+async def search_graph(request: GraphSearchRequest):
+    try:
+        print(f"开始查询关键词: {request.keyword}")
+        driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
+        
+        with driver.session() as session:
+            # 首先检查数据库中是否有数据
+            check_query = "MATCH (n) RETURN count(n) as count"
+            count_result = session.run(check_query)
+            total_nodes = count_result.single()["count"]
+            print(f"数据库中总节点数: {total_nodes}")
+            
+            if total_nodes == 0:
+                print("数据库为空")
+                return GraphResponse(nodes=[], links=[])
+
+            # 使用更简单的查询策略，避免重复边
+            base_query = """
+            MATCH (n)-[r]-(m)
+            WHERE n.name CONTAINS $keyword OR m.name CONTAINS $keyword
+            WITH n, r, m
+            ORDER BY n.name, m.name, type(r)
+            WITH n, r, m, 
+                 CASE WHEN n.name < m.name THEN [n.name, m.name] ELSE [m.name, n.name] END as node_pair
+            WITH DISTINCT node_pair, r
+            RETURN node_pair[0] as source_name, node_pair[1] as target_name, type(r) as rel_type
+            """
+            
+            print(f"执行基础查询: {base_query}")
+            base_result = session.run(base_query, keyword=request.keyword)
+            base_records = list(base_result)
+            print(f"基础查询返回记录数: {len(base_records)}")
+            
+            # 处理基本节点结果
+            nodes = {}
+            links = []
+            
+            # 首先收集所有节点
+            for record in base_records:
+                source_name = record["source_name"]
+                target_name = record["target_name"]
+                
+                if source_name not in nodes:
+                    nodes[source_name] = Node(
+                        name=source_name,
+                        category="知识点",  # 默认类别
+                        color=get_node_color("知识点"),
+                        isBaseNode=source_name == request.keyword,
+                        symbolSize=60 if source_name == request.keyword else 50
+                    )
+                
+                if target_name not in nodes:
+                    nodes[target_name] = Node(
+                        name=target_name,
+                        category="知识点",  # 默认类别
+                        color=get_node_color("知识点"),
+                        isBaseNode=target_name == request.keyword,
+                        symbolSize=60 if target_name == request.keyword else 50
+                    )
+            
+            # 然后添加关系
+            for record in base_records:
+                source_name = record["source_name"]
+                target_name = record["target_name"]
+                rel_type = record["rel_type"]
+                
+                # 检查是否已存在相同的链接
+                if not any(l.source == source_name and l.target == target_name and l.label == rel_type for l in links):
+                    links.append(Link(
+                        source=source_name,
+                        target=target_name,
+                        label=rel_type
+                    ))
+            
+            print(f"最终结果: {len(nodes)} 个节点, {len(links)} 个关系")
+            
+            # 转换节点字典为列表
+            node_list = list(nodes.values())
+            
+            # 打印详细的返回数据
+            print("返回节点列表:")
+            for node in node_list:
+                print(f"- 节点: {node.name} (类型: {node.category})")
+            
+            print("返回关系列表:")
+            for link in links:
+                print(f"- 关系: {link.source} -[{link.label}]-> {link.target}")
+            
+            driver.close()
+            
+            response = GraphResponse(nodes=node_list, links=links)
+            print(f"响应数据: {response.json()}")
+            return response
+            
+    except Exception as e:
+        print(f"查询出错: {str(e)}")
+        import traceback
+        print(f"错误堆栈: {traceback.format_exc()}")
+        # 返回空结果而不是抛出错误
+        return GraphResponse(nodes=[], links=[])
+
+# 健康检查端点
+@app.get("/health")
+async def health_check():
+    return {"status": "ok"} 

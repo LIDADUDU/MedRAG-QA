@@ -1,0 +1,53 @@
+# MediGraphRAG - local rollback baseline (lab server only, no remote)
+# Rule: track code / scripts / docs / config template only.
+#       NEVER track data, model weights, logs, backups, or real config files.
+# Updated 2026-11-14, before the first `git init`.
+
+# ---------- hidden files ----------
+.*
+!.gitignore
+!.gitattributes
+!.editorconfig
+
+# ---------- Python ----------
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---------- frontend ----------
+web/frontend/node_modules/
+web/frontend/dist/
+
+# ---------- large assets: exclude whole dirs so git can prune ----------
+data/
+model/
+docx/
+save/
+metagpt/
+workspace/
+logs/
+agent/metagpt/
+agent/workspace/
+agent/logs/
+web/api/logs/
+
+# ---------- logs / backups / snapshots / archives ----------
+*.log
+*.bak
+*.bak.*
+*.orig
+*snapshot-*
+*.tar.gz
+*.tgz
+*.zip
+*.patch
+
+# ---------- config: ALL excluded (yaml contains api_key and DB password) ----------
+config/*.yaml
+config/*.yml
+config/*.json
+config/*.ini
+config/*.env
+!config/*.example.yaml

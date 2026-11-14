@@ -1,0 +1,1145 @@
+<script setup>
+import { ref, onMounted, nextTick, watch } from 'vue';
+import * as echarts from 'echarts';
+
+// 定义响应式数据
+const graphLoading = ref(false);
+const graphError = ref('');
+const graphData = ref(null);
+const graphFullContainer = ref(null); // 添加独立视图的图表容器引用
+const currentView = ref('qa')  // 默认进入医学问答（剔除出题后 QA 为主页）; // 'home', 'graph' 或 'knowledge'
+
+// 切换视图的方法
+import QAPage from './QAPage.vue'
+
+const sidebarOpen = ref(false)
+const graphKeyword = ref('')  // 知识图谱独立搜索关键词（解耦出题）
+const sidebarCollapsed = ref(false)
+
+const switchView = (view) => {
+  currentView.value = view;
+  
+  // 切换视图后，等待 DOM 更新完成后初始化对应的图表
+  nextTick(() => {
+    if (view === 'graph') initGraphFull();
+  });
+};
+
+// Neo4j连接配置
+/* neovisConfig 已移除（~90行死代码，实际用 echarts） */
+
+// 加载状态和进度相关
+// loadingStates（出题进度）
+// 显示加载提示
+// loadingTips+tipTimer
+// API 基础URL
+const API_BASE_URL = '';
+// 移动端适配：API 经 vite proxy 转发，无需硬编码主机名
+
+// 图表配置
+const graphOptions = {
+  title: {
+    text: '',
+    left: 'center'
+  },
+  tooltip: {
+    trigger: 'item',
+    formatter: function (params) {
+      if (params.dataType === 'node') {
+        return `${params.data.name}`;
+      }
+      return `${params.data.source} ${params.data.label || '关联'} ${params.data.target}`;
+    }
+  },
+  series: [{
+    type: 'graph',
+    layout: 'force',
+    data: [],
+    links: [],
+    categories: [
+      { name: '知识点' },
+      { name: '疾病' },
+      { name: '症状' },
+      { name: '药物' }
+    ],
+    force: {
+      repulsion: 3000,
+      edgeLength: [120, 300],
+      gravity: 0.05,
+      layoutAnimation: true,
+      friction: 0.6
+    },
+    zoom: 1.2,
+    roam: true,
+    nodeScaleRatio: 0.7,
+    draggable: true,
+    label: {
+      show: true,
+      position: 'right',
+      formatter: function(params) {
+        const name = params.data.name;
+        return name.length > 8 ? name.substring(0, 8) + '...' : name;
+      },
+      fontSize: 12,
+      color: '#333',
+      backgroundColor: 'rgba(255, 255, 255, 0.8)',
+      padding: [2, 4],
+      borderRadius: 2
+    },
+    emphasis: {
+      focus: 'adjacency',
+      lineStyle: {
+        width: 4
+      },
+      label: {
+        show: true,
+        formatter: function(params) {
+          return params.data.name;
+        },
+        fontSize: 14,
+        fontWeight: 'bold',
+        backgroundColor: 'rgba(255, 255, 255, 0.9)',
+        padding: [4, 8],
+        borderRadius: 4
+      }
+    },
+    lineStyle: {
+      color: '#64748b',
+      curveness: 0.3,
+      width: 2,
+      opacity: 0.7
+    },
+    itemStyle: {
+      borderWidth: 2,
+      borderColor: '#fff',
+      shadowBlur: 10,
+      shadowColor: 'rgba(0, 0, 0, 0.3)'
+    },
+    animation: true,
+    animationDuration: 1000,
+    animationEasingUpdate: 'quinticInOut'
+  }]
+};
+
+// 初始化图表
+// initGraph（home 图表）
+// 更新图表数据
+// updateGraphData（home 更新）
+// 搜索关键词相关的知识图谱
+const searchGraphByKeyword = async (query) => {
+  if (!query) return;
+
+  graphLoading.value = true;
+  graphError.value = '';
+
+  try {
+    console.log("开始搜索图谱:", query);
+    const response = await fetch(`${API_BASE_URL}/graph/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ keyword: query })
+    });
+
+    if (!response.ok) {
+      throw new Error('获取图谱数据失败');
+    }
+
+    const data = await response.json();
+    console.log("获取到图谱数据:", data);
+
+    // 确保数据格式正确
+    const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    const links = Array.isArray(data.links) ? data.links : [];
+
+    console.log("处理后的数据:", { nodes, links });
+
+    // 更新图谱数据状态
+    if (!graphData.value) {
+      // 第一次搜索，直接赋值
+      graphData.value = {
+        query,
+        timestamp: Date.now(),
+        nodes,
+        links
+      };
+    } else {
+      // 后续搜索，合并数据
+      const existingNodes = new Map(graphData.value.nodes.map(node => [node.name, node]));
+      const existingLinks = new Set(
+        graphData.value.links.map(link => `${link.source}-${link.label}-${link.target}`)
+      );
+
+      // 添加新节点
+      nodes.forEach(node => {
+        if (!existingNodes.has(node.name)) {
+          graphData.value.nodes.push(node);
+        }
+      });
+
+      // 添加新连接
+      links.forEach(link => {
+        const linkKey = `${link.source}-${link.label}-${link.target}`;
+        if (!existingLinks.has(linkKey)) {
+          graphData.value.links.push(link);
+        }
+      });
+
+      // 更新查询关键词
+      graphData.value.query = graphData.value.query + '、' + query;
+      graphData.value.timestamp = Date.now();
+    }
+
+    console.log("更新后的图谱数据状态:", graphData.value);
+
+    if (currentView.value === 'graph') {
+      // 更新独立视图图表
+      const fullChart = graphFullContainer.value ? echarts.getInstanceByDom(graphFullContainer.value) : null;
+      if (fullChart) {
+        updateFullGraphData(fullChart, graphData.value.nodes, graphData.value.links);
+      } else {
+        // 如果独立视图图表未初始化，尝试初始化
+        nextTick(() => {
+          initGraphFull();
+        });
+      }
+    }
+
+  } catch (err) {
+    console.error("图谱查询失败:", err);
+    graphError.value = "图谱数据查询失败: " + err.message;
+    // 即使出错也尝试更新图表为空状态
+    if (currentView.value === 'graph' && graphFullContainer.value) {
+      const fullChart = echarts.getInstanceByDom(graphFullContainer.value);
+      if (fullChart) {
+        updateFullGraphData(fullChart, [], []);
+      }
+    }
+  } finally {
+    graphLoading.value = false;
+  }
+};
+
+// 模拟进度更新
+// 进度模拟
+// 取消请求
+// 取消请求
+// 添加重置图谱的函数
+// 重置图谱
+// 获取知识点和试题
+// home 搜索
+const checkHealth = async () => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/health`);
+    const data = await response.json();
+    console.log('API健康状态:', data);
+  } catch (err) {
+    console.error('API健康检查失败:', err);
+  }
+};
+
+// 初始化独立视图的图表
+const initGraphFull = () => {
+  if (!graphFullContainer.value) {
+    console.error("独立图谱容器未找到");
+    console.log("DOM元素状态:", document.getElementById("neovis-graph-full"));
+    return;
+  }
+
+  try {
+    console.log("开始初始化独立图表...");
+    
+    // 确保容器有尺寸
+    graphFullContainer.value.style.width = '100%';
+    graphFullContainer.value.style.height = 'calc(100vh - 220px)';
+    
+    // 清除可能存在的旧实例
+    const existingChart = echarts.getInstanceByDom(graphFullContainer.value);
+    if (existingChart) {
+      existingChart.dispose();
+    }
+    
+    const fullChart = echarts.init(graphFullContainer.value);
+    console.log("独立视图ECharts实例创建成功");
+    
+    // 设置初始空数据
+    fullChart.setOption({
+      ...graphOptions,
+      series: [{
+        ...graphOptions.series[0],
+        data: [],
+        links: []
+      }]
+    });
+    
+    // 自适应大小
+    window.addEventListener('resize', () => {
+      const chart = echarts.getInstanceByDom(graphFullContainer.value);
+      chart?.resize();
+    });
+    
+    // 如果已有数据，加载到新图表
+    if (graphData.value) {
+      updateFullGraphData(fullChart, graphData.value.nodes, graphData.value.links);
+    }
+    
+    console.log("独立图表初始化成功");
+  } catch (err) {
+    console.error("独立图表初始化失败:", err);
+    graphError.value = "独立图表初始化失败: " + err.message;
+  }
+};
+
+// 更新独立视图的图表数据
+const updateFullGraphData = (chart, nodes, links) => {
+  if (!chart) {
+    console.error("独立图表实例未找到");
+    return;
+  }
+
+  console.log("开始更新独立图表数据:", { nodes, links });
+
+  // 确保数据格式正确
+  const validNodes = Array.isArray(nodes) ? nodes : [];
+  const validLinks = Array.isArray(links) ? links : [];
+
+  console.log("有效数据:", { validNodes, validLinks });
+
+  const option = {
+    ...graphOptions,
+    series: [{
+      ...graphOptions.series[0],
+      data: validNodes.map(node => ({
+        ...node,
+        itemStyle: {
+          color: node.color || '#1976d2',
+          opacity: node.isBaseNode ? 1 : 0.8,
+          borderWidth: node.isBaseNode ? 3 : 2
+        },
+        symbolSize: node.isBaseNode ? 65 : (node.symbolSize || 50),
+        label: {
+          ...graphOptions.series[0].label,
+          show: true
+        }
+      })),
+      links: validLinks.map(link => ({
+        ...link,
+        lineStyle: {
+          ...graphOptions.series[0].lineStyle,
+          curveness: Math.random() * 0.3
+        },
+        label: {
+          show: true,
+          formatter: link.label,
+          fontSize: 10,
+          color: '#64748b',
+          position: 'middle'
+        }
+      }))
+    }]
+  };
+
+  // 如果没有数据，显示提示信息
+  if (validNodes.length === 0) {
+    option.graphic = [{
+      type: 'text',
+      left: 'center',
+      top: 'middle',
+      style: {
+        text: '暂无相关图谱数据',
+        fontSize: 14,
+        fill: '#64748b'
+      }
+    }];
+  } else {
+    option.graphic = [];
+  }
+
+  console.log("设置独立图表选项:", option);
+  chart.setOption(option, true);
+
+  // 如果有数据，调整布局
+  if (validNodes.length > 0) {
+    setTimeout(() => {
+      chart?.setOption({
+        series: [{
+          force: {
+            layoutAnimation: true,
+            repulsion: validNodes.length < 5 ? 300 : 1500,
+            edgeLength: validNodes.length < 5 ? [50, 150] : [50, 200]
+          },
+          nodeScaleRatio: validNodes.length < 5 ? 0.8 : 0.7
+        }]
+      });
+    }, 10);
+  }
+};
+
+// 监听图谱数据变化，同步更新独立视图
+watch(graphData, (newData) => {
+  if (currentView.value === 'graph' && graphFullContainer.value) {
+    nextTick(() => {
+      const fullChart = echarts.getInstanceByDom(graphFullContainer.value);
+      if (fullChart && newData) {
+        updateFullGraphData(fullChart, newData.nodes, newData.links);
+      }
+    });
+  }
+});
+
+// 知识图谱独立探索（不依赖出题搜索）
+const clearGraph = () => {
+  graphData.value = null;
+  graphKeyword.value = '';
+  const fullChart = graphFullContainer.value ? echarts.getInstanceByDom(graphFullContainer.value) : null;
+  if (fullChart) {
+    fullChart.setOption({ series: [{ data: [], links: [] }], graphic: [] });
+  }
+};
+
+const exploreGraph = () => {
+  const kw = graphKeyword.value.trim();
+  if (!kw) return;
+  hasSearched.value = true;
+  searchGraphByKeyword(kw);
+};
+
+// 组件挂载时检查API健康状态
+onMounted(() => {
+  checkHealth();
+});
+
+// 监听视图变化，确保在视图DOM更新后图表能正确初始化
+watch(currentView, (newView) => {
+  if (newView === 'graph') nextTick(() => initGraphFull());
+});
+
+// setTimeout 已移除
+</script>
+
+<template>
+  <div class="app-container">
+    <div class="app-header">
+      <button class="mobile-menu-btn" @click="sidebarOpen = !sidebarOpen" aria-label="菜单">
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="logo"></div>
+    </div>
+    
+    <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
+      <QAPage v-if="currentView === 'qa'" />
+      <!-- QAChat 已移除（QAPage 取代） -->
+      <!-- 左侧导航栏 -->
+      <div class="left-navigation" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
+        <div class="nav-logo">
+          <div class="logo-text">医学知识系统</div>
+          <span class="collapse-btn" @click="sidebarCollapsed = !sidebarCollapsed; sidebarOpen = false" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'">{{ sidebarCollapsed ? '»' : '«' }}</span>
+        </div>
+        
+        <ul class="nav-menu">
+          <li class="nav-item" :class="{ active: currentView === 'qa' }">
+            <a href="#" class="nav-link" @click.prevent="switchView('qa')">
+              <span class="nav-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="12"/><line x1="11" y1="16" x2="11.01" y2="16"/></svg>
+              </span>
+              <span class="nav-text">医学问答</span>
+            </a>
+          </li>
+
+          <!-- 主页已移除（出题功能剔除） -->
+          
+          <li class="nav-item" :class="{ 
+            active: currentView === 'graph',
+          }">
+            <a href="#" class="nav-link" @click.prevent="switchView('graph')">
+              <span class="nav-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+              </span>
+              <span class="nav-text">知识图谱</span>
+            </a>
+          </li>
+          
+          <!-- 知识点菜单已移除（功能被 QA 依据列表替代） -->
+        </ul>
+      </div>
+      
+      <!-- 主页内容 -->
+      <div v-if="sidebarOpen" class="sidebar-overlay" @click="sidebarOpen = false"></div>
+
+      <!-- home 视图已移除 -->
+      
+      <!-- 知识图谱独立视图 -->
+      <div v-if="currentView === 'graph'" class="graph-view-container">
+        <!-- 独立搜索框（解耦出题链路） -->
+        <div class="graph-search-bar">
+          <input
+            v-model="graphKeyword"
+            placeholder="输入关键词探索知识图谱，如：糖尿病、高血压…"
+            name="graph-keyword"
+            @keyup.enter="exploreGraph"
+          />
+          <button :disabled="!graphKeyword.trim() || graphLoading" @click="exploreGraph">
+            {{ graphLoading ? '探索中…' : '探索' }}
+          </button>
+          <button v-if="graphData && graphData.nodes && graphData.nodes.length > 0" class="clear-btn" @click="clearGraph">清空</button>
+        </div>
+        <!-- 图谱区域 -->
+        <div class="card graph-section graph-full">
+          <div class="card-header">
+            <div class="card-title">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <circle cx="12" cy="12" r="4"></circle>
+                <line x1="21.17" y1="8" x2="12" y2="8"></line>
+                <line x1="3.95" y1="6.06" x2="8.54" y2="14"></line>
+                <line x1="10.88" y1="21.94" x2="15.46" y2="14"></line>
+              </svg>
+              <span>知识图谱</span>
+            </div>
+            <div v-if="graphData" class="graph-info">
+              关键词: {{ graphData.query }}
+            </div>
+          </div>
+          <div class="card-content graph-content custom-scrollbar">
+            <div v-if="graphLoading" class="skeleton-container skeleton-graph">
+              <div class="skeleton-circle"></div>
+              <div class="skeleton-lines">
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line"></div>
+              </div>
+            </div>
+            <div v-if="graphError" class="graph-error-message">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              {{ graphError }}
+            </div>
+            <div id="neovis-graph-full" ref="graphFullContainer" class="graph-container graph-container-full"></div>
+            <div v-if="!graphData || !graphData.nodes || graphData.nodes.length === 0" class="graph-placeholder">
+              <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="8" y1="12" x2="16" y2="12"></line>
+              </svg>
+              <div>搜索关键词查看知识图谱</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      
+      <!-- 知识点独立视图已移除 -->
+    </div>
+  </div>
+</template>
+
+<style>
+/* 导入字体 */
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap');
+
+/* 重置默认样式 */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  color: #2c3e50;
+  background-color: #f0f8ff;
+}
+
+#app {
+  height: 100%;
+  width: 100%;
+}
+
+.app-container {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.app-header {
+  background: linear-gradient(135deg, #1e40af, #1e3a8a);
+  color: white;
+  padding: 18px 30px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+  z-index: 10;
+  position: relative;
+}
+
+.logo {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.main-content {
+  flex: 1;
+  padding: 25px;
+  display: flex;
+  flex-direction: column;
+  max-width: 80%;
+  margin: 0 auto;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  gap: 20px;
+}
+
+/* 搜索+进度样式 已移除 */
+/* 骨架屏 */
+.skeleton-container {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.skeleton-graph {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.skeleton-circle {
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  background: linear-gradient(90deg, #f1f5f9 0%, #e2e8f0 50%, #f1f5f9 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  margin-bottom: 20px;
+}
+
+.skeleton-lines {
+  width: 80%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skeleton-line {
+  height: 10px;
+  background: linear-gradient(90deg, #f1f5f9 0%, #e2e8f0 50%, #f1f5f9 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 4px;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* 淡入动画 已移除 */
+/* content-section 布局 已移除 */
+.card {
+  background-color: white;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: all 0.3s ease;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.card:hover {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+  transform: translateY(-2px);
+}
+
+.card-header {
+  padding: 15px 20px;
+  font-size: 18px;
+  font-weight: 600;
+  color: #1e40af;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: linear-gradient(to right, #f8faff, #f0f7ff);
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.related-keywords {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: normal;
+  background-color: #f1f5f9;
+  padding: 3px 8px;
+  border-radius: 4px;
+  margin-right: 20px;
+}
+
+.card-content {
+  flex: 1;
+  padding: 25px;
+  overflow: auto;
+  position: relative;
+  min-height: 120px;
+}
+
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 8px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: #94a3b8;
+}
+
+/* knowledge 卡片 已移除 */
+/* quiz+试题样式 已移除 */
+/* 加载动画 已移除 */
+/* 响应式布局优化 */
+@media screen and (max-width: 768px) {
+  .main-content {
+    padding: 15px;
+  }
+
+  .content-section {
+    flex-direction: column;
+    gap: 15px;
+  }
+
+  .left-section {
+    flex: none;
+    height: auto;
+  }
+
+  .quiz-section {
+    flex: none;
+    height: auto;
+    max-width: none;
+  }
+
+  .search-button {
+    min-width: 90px;
+    padding: 0 20px;
+  }
+}
+
+.graph-container {
+  width: 100%;
+  height: 520px !important; /* 强制设置高度 */
+  background-color: #fff;
+  border-radius: 8px;
+  overflow: hidden;
+  position: relative;
+  min-height: 300px; /* 设置最小高度 */
+}
+
+.graph-container-full {
+  height: calc(100vh - 220px) !important;
+  min-height: 400px;
+}
+
+.graph-content {
+  position: relative;
+  height: 100%;
+  min-height: 520px;
+  padding: 0;
+}
+
+.graph-error-message {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: #fef2f2;
+  color: #ef4444;
+  padding: 12px 20px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 10;
+}
+
+.graph-placeholder {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  color: #94a3b8;
+  z-index: 5;
+}
+
+.graph-section {
+  flex: 1;
+  min-height: 500px;
+  display: flex;
+  flex-direction: column;
+  background-color: white;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.card-content {
+  flex: 1;
+  padding: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 添加左侧导航栏样式 */
+.left-navigation {
+  width: 260px;  /* 增加宽度 */
+  height: 100vh;
+  background-color: #fff;
+  border-right: 1px solid #eaedf0;
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.05);
+}
+
+.nav-logo {
+  height: 70px;  /* 增加高度 */
+  padding: 0 20px;  /* 增加内边距 */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #eaedf0;
+}
+
+.logo-text {
+  font-size: 20px;  /* 增加字体大小 */
+  font-weight: 600;
+  color: #1e40af;
+}
+
+.collapse-btn {
+  font-size: 18px;
+  color: #8c9bab;
+  cursor: pointer;
+}
+
+.nav-menu {
+  flex: 1;
+  list-style: none;
+  padding: 20px 0;
+  overflow-y: auto;
+}
+
+.nav-item {
+  margin-bottom: 8px;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  padding: 12px 20px;  /* 增加内边距 */
+  color: #5a6877;
+  text-decoration: none;
+  transition: all 0.3s;
+}
+
+.nav-link:hover {
+  background-color: #f5f7f9;
+}
+
+.nav-item.active .nav-link {
+  color: #2e6edf;
+  background-color: #e6f0ff;
+  font-weight: 500;
+}
+
+.nav-icon {
+  margin-right: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8c9bab;
+}
+
+.nav-item.active .nav-icon {
+  color: #2e6edf;
+}
+
+.nav-text {
+  font-size: 15px;  /* 增加字体大小 */
+}
+
+.nav-footer {
+  padding: 20px 0;
+  border-top: 1px solid #eaedf0;
+}
+
+/* 调整主内容区域以适应导航栏 */
+.main-content {
+  margin-left: 260px;  /* 匹配导航栏宽度 */
+  width: calc(100% - 260px);
+  padding: 25px;
+  min-height: 100vh;
+  max-width: 100%;
+}
+
+/* 响应式调整 */
+@media screen and (max-width: 992px) {
+  .left-navigation {
+    width: 60px;
+  }
+  
+  .main-content {
+    margin-left: 60px;
+    width: calc(100% - 60px);
+  }
+}
+
+/* QA 全页模式：QAPage 显示时清零父容器 padding，让其全屏填充 */
+.main-content:has(.qa-page) {
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+/* 关键词：灰小字（辅助信息，非标题），知识点/图谱两处统一 */
+.related-keywords, .graph-info {
+  font-size: 12px;
+  font-weight: 400;
+  color: #8c9bab;
+  text-align: right;
+  line-height: 1.6;
+  max-width: 62%;
+}
+
+/* banner 高度对齐侧边栏 nav-logo（70px） */
+.app-header {
+  min-height: 70px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+}
+
+/* ===== 桌面端：侧边栏折叠（「«」按钮） ===== */
+@media screen and (min-width: 993px) {
+  .left-navigation.sidebar-collapsed {
+    width: 60px;
+    transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .left-navigation.sidebar-collapsed .nav-text,
+  .left-navigation.sidebar-collapsed .logo-text {
+    display: none;
+  }
+  .left-navigation.sidebar-collapsed .nav-link {
+    justify-content: center;
+    padding: 12px 0;
+  }
+  .left-navigation.sidebar-collapsed .nav-icon {
+    margin-right: 0;
+  }
+  .left-navigation.sidebar-collapsed .nav-logo {
+    justify-content: center;
+    padding: 0 8px;
+    height: 56px;
+  }
+  .main-content.with-collapsed {
+    margin-left: 60px;
+    width: calc(100% - 60px);
+    transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+/* ===== 移动端：汉堡抽屉（第三轮） ===== */
+.mobile-menu-btn {
+  display: none;
+  background: none;
+  border: none;
+  color: white;
+  cursor: pointer;
+  padding: 8px;
+  margin-right: 12px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.sidebar-overlay {
+  display: none;
+}
+@media screen and (max-width: 992px) {
+  .mobile-menu-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .app-header {
+    padding: 14px 18px 14px 52px;
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .left-navigation {
+    width: 240px;
+    transform: translateX(-100%);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    box-shadow: 4px 0 24px rgba(0,0,0,0.15);
+    z-index: 1001;
+  }
+  .left-navigation.sidebar-open {
+    transform: translateX(0);
+  }
+  .sidebar-open .nav-text { display: inline; }
+  .sidebar-open .logo-text { display: block; }
+  .sidebar-open .nav-link {
+    justify-content: flex-start;
+    padding: 12px 20px;
+  }
+  .sidebar-open .nav-icon { margin-right: 12px; }
+  .sidebar-open .nav-logo {
+    justify-content: space-between;
+    padding: 0 20px;
+    height: 70px;
+  }
+  .sidebar-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 1000;
+    backdrop-filter: blur(2px);
+  }
+  .main-content {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+/* ===== 移动端优化（第二轮：搜索框/排序/间距） ===== */
+@media screen and (max-width: 576px) {
+  /* 搜索框：按钮缩窄 + 间距收紧，不再溢出 */
+  .search-wrapper { padding: 0 6px 0 12px; }
+  .search-input { min-width: 0; font-size: 14px; padding: 8px 10px; }
+  .search-button { padding: 8px 12px; font-size: 13px; min-width: 48px; flex-shrink: 0; }
+  .search-section { margin: 10px 0; padding: 10px; }
+
+  /* 内容排序：试题 → 图谱 → 知识点（结果先行） */
+  .home-full .knowledge-view-container { order: 3; }
+  .home-full .graph-view-container { order: 2; }
+
+  /* 间距收紧 */
+  .main-content { gap: 10px; padding: 10px; }
+}
+
+/* ===== 移动端适配（改造QA附带优化，纯新增） ===== */
+@media screen and (max-width: 992px) {
+  .nav-text, .logo-text { display: none; }
+  .nav-link { justify-content: center; padding: 12px 0; }
+  .nav-icon { margin-right: 0; }
+  .nav-logo { justify-content: center; padding: 0 8px; height: 56px; }
+  .app-header { padding: 14px 18px 14px 72px; }
+  .main-content { padding: 15px; gap: 12px; }
+  .search-section { margin: 16px 0; padding: 14px; }
+}
+@media screen and (max-width: 576px) {
+  .logo { font-size: 18px; }
+  .search-section { margin: 12px 0; padding: 12px; }
+  .main-content { padding: 12px; }
+}
+
+/* 添加导航项禁用状态 */
+.nav-item.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.nav-item.disabled .nav-link {
+  pointer-events: none;
+}
+
+.nav-item.disabled .nav-link:hover {
+  background-color: transparent;
+}
+
+/* 知识图谱独立搜索框 */
+.graph-search-bar {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.graph-search-bar input {
+  flex: 1;
+  padding: 11px 18px;
+  border: 1.5px solid #dde3ec;
+  border-radius: 10px;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+.graph-search-bar input:focus { border-color: #1e40af; }
+.graph-search-bar button {
+  padding: 0 24px;
+  border: none;
+  border-radius: 10px;
+  background: #1e40af;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+.graph-search-bar button:hover:not(:disabled) { background: #1e3a8a; }
+.graph-search-bar button:disabled { background: #b0bec5; cursor: not-allowed; }
+.graph-search-bar .clear-btn {
+  background: #94a3b8;
+}
+.graph-search-bar .clear-btn:hover { background: #64748b; }
+
+/* 知识图谱独立视图样式 */
+.graph-view-container {
+  width: 100%;
+  padding: 20px;
+}
+
+.graph-full {
+  width: 100%;
+  height: calc(100vh - 150px);
+}
+
+.graph-container-full {
+  height: calc(100vh - 220px);
+}
+
+/* 知识点视图+主页+搜索Logo 已移除 */
+</style>
