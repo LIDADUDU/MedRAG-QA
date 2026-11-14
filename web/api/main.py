@@ -183,7 +183,7 @@ def _get_fetcher():
 
 class QARequest(BaseModel):
     question: str
-    user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（可扩展字段）
+    user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（P1 已启用，后端消费）
 
 @app.post("/qa")
 async def qa_endpoint(request: QARequest):
@@ -192,20 +192,29 @@ async def qa_endpoint(request: QARequest):
     import time as _time, json as _json, datetime as _dt
     try:
         f = _get_fetcher()
-        answer, knowledges, meta = f.answer_question(request.question, return_meta=True)
+        level = request.user_level if request.user_level in ("doctor", "patient") else "doctor"
+        answer, knowledges, meta = f.answer_question(
+            request.question, user_level=level, return_meta=True
+        )
         rec = {
             "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "question": request.question,
+            "user_level": level,
             "knowledges": knowledges,
             "answer": answer,
             "retrieval_s": meta["retrieval_s"], "generation_s": meta["generation_s"],
             "total_s": meta["total_s"], "n_knowledges": meta["n_knowledges"],
+            # P1：扩展字段全量落盘（intent/confidence/traceability 属 S1/S4/S5，暂为 None）
+            "reasoning": meta["reasoning"],
+            "intent": meta["intent"],
+            "confidence": meta["confidence"],
+            "traceability": meta["traceability"],
         }
         log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
         with open(log_path, 'a', encoding='utf-8') as fp:
             fp.write(_json.dumps(rec, ensure_ascii=False) + '\n')
         logger.info(f"QA完成: 问题='{request.question[:30]}' 依据{meta['n_knowledges']}条 检索{meta['retrieval_s']}s 生成{meta['generation_s']}s 总{meta['total_s']}s")
-        return {"answer": answer, "knowledges": knowledges}
+        return {"answer": answer, "knowledges": knowledges, "reasoning": meta["reasoning"]}
     except Exception as e:
         logger.error(f"QA 问答出错: {str(e)}")
         raise HTTPException(status_code=500, detail=f"QA 失败: {str(e)}")

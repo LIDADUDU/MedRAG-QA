@@ -92,16 +92,10 @@ class MedicalKnowledgeFetcher:
 
     # 出题调用已移除
 
-    def answer_question(self, question, return_meta=False):
-        """QA 问答：GraphRAG 检索 + LLM 严格依据检索知识作答（改造 QA 新增）
-        返回 (答案文本, 依据知识列表)"""
-        import time as _time
-        _t0 = _time.time()
-        knowledges = self.query_knowledge(question)
-        _t1 = _time.time()
-        knowledge_text = "\n\n".join(knowledges)
-
-        system_content = """
+    # P1：双受众 system prompt。intent（S1）决定检索方向与回复偏向，
+    # user_level 只决定术语密度 / 解释深度 / 免责强度，两者正交。
+    SYSTEM_PROMPTS = {
+        "doctor": """
         你是医学领域的专业教授，请严格依据我提供的知识内容回答用户的问题。
 
         **回答要求:**
@@ -111,7 +105,34 @@ class MedicalKnowledgeFetcher:
 
         **知识内容:**
         {knowledge}
-        """
+        """,
+        "patient": """
+        你是面向普通患者及家属的医学知识科普助手，请严格依据我提供的知识内容回答。
+
+        **回答要求:**
+        - 用日常语言解释，避免或随文解释专业术语，不使用英文缩写与复杂句式
+        - 侧重「这是什么、需要注意什么、什么时候该就医」，少讲机制与分型
+        - 仅依据提供的知识内容作答，不得添加知识之外的内容
+        - 若提供的知识不足以回答问题，请明确说明「根据现有知识无法回答」，绝不编造
+        - 结尾提醒：以下内容仅供健康科普参考，不能替代医生面诊，具体诊疗请咨询专业医师
+
+        **知识内容:**
+        {knowledge}
+        """,
+    }
+
+    def answer_question(self, question, user_level="doctor", return_meta=False):
+        """QA 问答：GraphRAG 检索 + LLM 严格依据检索知识作答（P1 增加双受众）
+        user_level: doctor=专业模式 / patient=通俗模式
+        return_meta=True 时返回 (答案文本, 依据知识列表, meta)"""
+        level = user_level if user_level in self.SYSTEM_PROMPTS else "doctor"
+        import time as _time
+        _t0 = _time.time()
+        knowledges = self.query_knowledge(question)
+        _t1 = _time.time()
+        knowledge_text = "\n\n".join(knowledges)
+
+        system_content = self.SYSTEM_PROMPTS[level]
 
         prompt_template = ChatPromptTemplate.from_messages(
             [("system", system_content), ("user", "{question}")]
@@ -121,15 +142,28 @@ class MedicalKnowledgeFetcher:
         chain = prompt_template | model | parser
         response = chain.invoke({"knowledge": knowledge_text, "question": question})
         _t2 = _time.time()
+        # P1：可审计轨迹占位（S3 将替换为多 Agent reasoning_trace）。
+        # 单行结构化文本，保证前端 QAPage.vue 的插值可直接展示。
+        _evidence = " | ".join(
+            (k.strip().splitlines() or [""])[0][:32] for k in knowledges
+        ) or "（无命中依据）"
+        reasoning = (
+            "[P1 可审计轨迹 v0｜S3 将替换为多 Agent reasoning_trace] "
+            f"① 受众={level}：决定术语密度与免责强度；"
+            "② 意图判断：未启用（S1 预留），当前所有问题走同一检索路径；"
+            f"③ 检索：FAISS top30 → Neo4j 图扩展 → rerank，命中 {len(knowledges)} 条依据：{_evidence}；"
+            "④ 生成：严格依据所提供知识作答，知识不足时声明无法回答，不引入外部知识；"
+            "⑤ 审核：未启用（S4 预留），confidence 暂不计算。"
+        )
         meta = {
             "retrieval_s": round(_t1-_t0,2), "generation_s": round(_t2-_t1,2),
             "total_s": round(_t2-_t0,2), "n_knowledges": len(knowledges),
-            # ---- 以下为可扩展字段，当前为空，框架预留 ----
-            "reasoning": None,       # CoT 思维链（将来填）
-            "intent": None,          # 意图判断（将来填）
-            "user_level": None,      # 医生/患者表达级别（将来填）
-            "confidence": None,      # 置信度（将来填）
-            "traceability": None,    # 文档溯源（将来填）
+            # ---- P1：扩展字段全部进入日志结构（字段存在即契约冻结）----
+            "reasoning": reasoning,   # P1 简版可审计轨迹；S3 换为 reasoning_trace
+            "intent": None,           # S1 意图中枢填充
+            "user_level": level,      # P1：真实落盘
+            "confidence": None,       # S4 审核闭环填充
+            "traceability": None,     # S5 双路 RAG / 节点溯源填充
         }
         if return_meta:
             return response, knowledges, meta
