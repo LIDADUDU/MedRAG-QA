@@ -35,8 +35,7 @@ web/api/logs/
 
 # ---------- logs / backups / snapshots / archives ----------
 *.log
-*.bak
-*.bak.*
+*.bak*
 *.orig
 *snapshot-*
 *.tar.gz
