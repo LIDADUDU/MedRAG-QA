@@ -38,6 +38,80 @@ from .review import review_agent, get_review_settings
 from .routing_config import get_fixed_reply, get_settings
 
 
+# ---- S5-UI：阶段级流式事件（/qa/stream 消费；/qa 不传回调时完全 no-op）----
+STAGE_LABELS = {
+    1: "意图识别",
+    2: "知识检索",
+    3: "答案生成",
+    4: "推理组织",
+    5: "审核闭环",
+}
+
+
+def _stage_detail(state: QAState, stage: int) -> dict:
+    """阶段完成后的可展开详情快照：只读 state，不写回任何字段。"""
+    if stage == 1:
+        r = state.intent_result
+        profile = state.profile
+        if profile is not None and not hasattr(profile, "to_dict"):
+            profile = dict(vars(profile))
+        elif profile is not None:
+            profile = profile.to_dict()
+        return {
+            "intent": state.intent,
+            "intent_label": state.intent_label,
+            "confidence": round(r.confidence, 3) if r else None,
+            "method": r.method if r else None,
+            "note": r.note if r else "",
+            "short_circuit": state.short_circuit,
+            "plan": state.plan.to_dict() if state.plan else None,
+            "profile": profile,
+        }
+    if stage == 2:
+        return {
+            "retrieval_meta": state.retrieval_meta or None,
+            "n_knowledges": len(state.evidences),
+            "knowledges": list(state.evidences),
+        }
+    if stage == 3:
+        return {
+            "answer": state.final,
+            "prompt_profile": state.prompt_profile or None,
+        }
+    if stage == 4:
+        return {"reasoning_chain": state.reasoning_chain or None}
+    if stage == 5:
+        return {"review": state.review or None, "confidence": state.confidence}
+    return {}
+
+
+def _emit_stage(on_stage, state: QAState, stage: int, elapsed: float,
+                *, kind: str = "stage", attempt: int = 0, trace=None) -> None:
+    """推一条阶段事件。on_stage 为 None 时零开销、零副作用。
+
+    事件构造与推送的任何异常都不影响问答主链路（流式只是可观测性旁路）。
+    """
+    if on_stage is None:
+        return
+    try:
+        detail = _stage_detail(state, stage)
+    except Exception:
+        detail = {}
+    payload = {
+        "kind": kind,
+        "stage": stage,
+        "label": STAGE_LABELS.get(stage, "处理中"),
+        "elapsed": round(float(elapsed), 3),
+        "attempt": attempt,
+        "trace": list(trace or []),
+        "detail": detail,
+    }
+    try:
+        on_stage(payload)
+    except Exception:
+        pass
+
+
 def intent_agent(state: QAState) -> QAState:
     """① 意图中枢：流程第一个节点、唯一决策点。
 
@@ -94,16 +168,23 @@ def generation_agent(state: QAState, fetcher) -> QAState:
     return state
 
 
-def review_phase(state: QAState, fetcher) -> QAState:
+def review_phase(state: QAState, fetcher, on_stage=None) -> QAState:
     """⑤ 审核闭环：三类检查 + 最多 max_retry 次否决回环。
 
     评审稿 §4：「否决时回环到检索或组织，最多 1 次，超时降级为『标注存疑 +
     依据不足』」。回环只放宽检索深度 / 关闭 rerank 阈值，不改 system prompt、
     不改意图、不改生成工具层；用尽仍不通过则 verdict=reject 并写 caveat，
     **不改写 state.final**。
+
+    on_stage 仅用于 /qa/stream 的阶段事件旁路上报；/qa 不传时，判定逻辑、
+    回环次数与产物与 S4 完全一致。
     """
     if state.short_circuit:
+        t0 = time.time()
+        mark = len(state.reasoning_trace)
         review_agent(state)
+        _emit_stage(on_stage, state, 5, time.time() - t0,
+                    trace=state.reasoning_trace[mark:])
         return state
 
     c = get_review_settings()
@@ -111,9 +192,13 @@ def review_phase(state: QAState, fetcher) -> QAState:
     attempts = 0
     history = []
     while True:
+        t0 = time.time()
+        mark = len(state.reasoning_trace)
         review_agent(state, retries=attempts, history=history)
         r = state.review or {}
         if not c.get("enabled", True) or r.get("verdict") != "revise" or attempts >= max_retry:
+            _emit_stage(on_stage, state, 5, time.time() - t0, attempt=attempts,
+                        trace=state.reasoning_trace[mark:])
             break
 
         factual = (r.get("checks") or {}).get("factual_support") or {}
@@ -141,6 +226,9 @@ def review_phase(state: QAState, fetcher) -> QAState:
         composer_agent(state)
         state.retrieval_s += r_before
         state.generation_s += g_before
+        # 回环事件只标记「第 n 次回环」，不新增阶段卡片；最终态由 done 事件统一覆盖。
+        _emit_stage(on_stage, state, 5, time.time() - t0, kind="retry",
+                    attempt=attempts, trace=state.reasoning_trace[mark:])
 
     r = state.review or {}
     if r.get("verdict") == "revise":
@@ -153,21 +241,34 @@ def review_phase(state: QAState, fetcher) -> QAState:
     return state
 
 
-def run_qa(state: QAState, fetcher) -> QAState:
+def run_qa(state: QAState, fetcher, on_stage=None) -> QAState:
     """S4 完整编排入口：意图 →（短路 | 检索 → 生成 → 组织）→ 审核闭环。
 
     ComposerAgent 对短路路径同样输出一条「拒答推理链」；ReviewAgent 对短路
     路径给出固定可信分，保证前端与日志口径一致。
+
+    S5-UI：可选 on_stage 回调把 ①~⑤ 的阶段完成事件推给 /qa/stream。
+    /qa 不传该参数，Agent 调用顺序、入参与产物保持与 S4 完全一致；
+    prompt / 检索 / 生成三层零改动，消融可比性不受影响。
     """
-    intent_agent(state)
+    def _run(stage, fn, *args):
+        t0 = time.time()
+        mark = len(state.reasoning_trace)
+        fn(*args)
+        _emit_stage(on_stage, state, stage, time.time() - t0,
+                    trace=state.reasoning_trace[mark:])
+
+    _run(1, intent_agent, state)
     if state.short_circuit:
-        composer_agent(state)
-        review_phase(state, fetcher)
+        for s in (2, 3):
+            _emit_stage(on_stage, state, s, 0.0, kind="skipped")
+        _run(4, composer_agent, state)
+        review_phase(state, fetcher, on_stage=on_stage)
         return state
-    retrieval_agent(state, fetcher)
-    generation_agent(state, fetcher)
-    composer_agent(state)
-    review_phase(state, fetcher)
+    _run(2, retrieval_agent, state, fetcher)
+    _run(3, generation_agent, state, fetcher)
+    _run(4, composer_agent, state)
+    review_phase(state, fetcher, on_stage=on_stage)
     return state
 
 

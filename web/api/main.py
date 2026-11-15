@@ -1,11 +1,14 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Dict, Optional
 import json
 import os
 import yaml
 import re
+import datetime
+import time
 from metagpt.logs import logger
 from metagpt.roles import Role  # 先加载 roles，规避 metagpt 循环导入（同 main.py，见复现记录错误22）
 from metagpt.team import Team
@@ -17,7 +20,7 @@ from utils.generate import MedicalKnowledgeFetcher
 
 # S1 意图中枢 / S2 编排：共享状态 + 轻量编排（见 11.14 架构设计评审）
 from utils.qa_state import QAState
-from utils.orchestrator import run_qa
+from utils.orchestrator import run_qa, STAGE_LABELS
 
 # 忽略 DeprecationWarning
 import warnings
@@ -185,6 +188,64 @@ def _get_fetcher():
     """返回全局知识获取器实例（重建于出题剔除时误删，原带 lru_cache）"""
     return fetcher
 
+# ---- S5-UI：/qa 与 /qa/stream 共用的日志 / 响应构造（字段口径逐字不变）----
+def _qa_log_rec(state, question, level, t0):
+    """构造 qa_log.jsonl 的单条记录。两端点共用，保证 24 字段与消融取数一致。"""
+    answer = state.final
+    knowledges = state.evidences
+    rec = {
+        "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "question": question,
+        "user_level": level,
+        "knowledges": knowledges,
+        "answer": answer,
+        "retrieval_s": round(state.retrieval_s, 2),
+        "generation_s": round(state.generation_s, 2),
+        "total_s": round(time.time() - t0, 2),
+        "n_knowledges": len(knowledges),
+        # P1 冻结的扩展字段（语义不变；S1 起 reasoning 为完整可审计轨迹）
+        "reasoning": state.reasoning,
+        "intent": None,          # 由 state.to_log_fields() 覆盖为真值
+        "confidence": None,      # 由 state.to_log_fields() 覆盖为 S4 审核值
+        "traceability": None,    # S5 双路 RAG / 节点溯源填充
+    }
+    rec.update(state.to_log_fields())   # S1/S2/S3/S4 的可观测补充字段
+    return rec
+
+
+def _write_qa_log(rec):
+    log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
+    with open(log_path, 'a', encoding='utf-8') as fp:
+        fp.write(json.dumps(rec, ensure_ascii=False) + '\n')
+
+
+def _qa_response(state):
+    """与 S4 的 /qa 返回结构逐字一致；/qa/stream 的 done 事件复用它。"""
+    return {
+        "answer": state.final,
+        "knowledges": state.evidences,
+        "reasoning": state.reasoning,
+        "intent": state.intent,
+        "intent_label": state.intent_label,
+        "intent_confidence": state.intent_result.confidence,
+        "trace_id": state.trace_id,
+        # ---- S2 新增：前端意图 / 检索策略可视化 ----
+        "short_circuit": state.short_circuit,
+        "retrieval_meta": state.retrieval_meta or None,
+        "prompt_profile": state.prompt_profile or None,
+        # ---- S3 新增：结构化 CoT，前端推理链面板消费 ----
+        "reasoning_chain": state.reasoning_chain or None,
+        # ---- S4 新增：审核结论与可解释置信度 ----
+        "confidence": state.confidence,
+        "review": state.review or None,
+    }
+
+
+def _sse(obj):
+    """单 JSON 行 SSE 帧（前端用 fetch + ReadableStream 自行解析）。"""
+    return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+
+
 class QARequest(BaseModel):
     question: str
     user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（P1 已启用，后端消费）
@@ -209,57 +270,87 @@ async def qa_endpoint(request: QARequest):
         state = QAState(question=request.question, user_level=level)
         run_qa(state, _get_fetcher())   # ① → ② → ③ → ④ 组织 → ⑤ 审核闭环（可回环 1 次）
 
-        answer = state.final
-        knowledges = state.evidences
-        rec = {
-            "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "question": request.question,
-            "user_level": level,
-            "knowledges": knowledges,
-            "answer": answer,
-            "retrieval_s": round(state.retrieval_s, 2),
-            "generation_s": round(state.generation_s, 2),
-            "total_s": round(_time.time() - t0, 2),
-            "n_knowledges": len(knowledges),
-            # P1 冻结的扩展字段（语义不变；S1 起 reasoning 为完整可审计轨迹）
-            "reasoning": state.reasoning,
-            "intent": None,          # 由 state.to_log_fields() 覆盖为真值
-            "confidence": None,      # 由 state.to_log_fields() 覆盖为 S4 审核值
-            "traceability": None,    # S5 双路 RAG / 节点溯源填充
-        }
-        rec.update(state.to_log_fields())   # S1/S2/S3/S4 的可观测补充字段
-        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
-        with open(log_path, 'a', encoding='utf-8') as fp:
-            fp.write(_json.dumps(rec, ensure_ascii=False) + '\n')
+        rec = _qa_log_rec(state, request.question, level, t0)
+        _write_qa_log(rec)
         logger.info(
             f"QA完成: 问题='{request.question[:30]}' 意图={state.intent}"
             f"({state.intent_label}/{state.intent_result.method}) 短路={state.short_circuit}"
             f" focus={state.retrieval_meta.get('focus') if state.retrieval_meta else None}"
-            f" 依据{len(knowledges)}条"
+            f" 依据{len(state.evidences)}条"
             f" 审核={(state.review or {}).get('verdict')}/conf={state.confidence}"
             f"/回环={(state.review or {}).get('retries', 0)} 总{rec['total_s']}s"
         )
-        return {
-            "answer": answer,
-            "knowledges": knowledges,
-            "reasoning": state.reasoning,
-            "intent": state.intent,
-            "intent_label": state.intent_label,
-            "intent_confidence": state.intent_result.confidence,
-            "trace_id": state.trace_id,
-            # ---- S2 新增：前端意图 / 检索策略可视化 ----
-            "short_circuit": state.short_circuit,
-            "retrieval_meta": state.retrieval_meta or None,
-            "prompt_profile": state.prompt_profile or None,
-            # ---- S3 新增：结构化 CoT，前端推理链面板消费 ----
-            "reasoning_chain": state.reasoning_chain or None,
-            # ---- S4 新增：审核结论与可解释置信度 ----
-            "confidence": state.confidence,
-            "review": state.review or None,
-        }
+        return _qa_response(state)
     except Exception as e:
         logger.error(f"QA 问答出错: {str(e)}")
         raise HTTPException(status_code=500, detail=f"QA 失败: {str(e)}")
+
+
+@app.post("/qa/stream")
+async def qa_stream_endpoint(request: QARequest):
+    """S5-UI：阶段级 SSE 问答流（①~⑤ 逐阶段点亮，不做 token 级流式）。
+
+    与 /qa 共用同一个 run_qa(state, fetcher)：Agent 调用顺序、prompt、
+    检索与生成层零改动，差别仅在额外传入 on_stage 事件回调。因此 /qa
+    仍是消融 / 回归评测的唯一基线入口，两者答案文本口径一致。
+
+    结束时复用 _qa_log_rec / _qa_response 落同一条 24 字段日志，保证 UI
+    上的真实提问不断档、S6 评测取数口径不变。同步编排放在线程池，避免
+    SSE 长连接持续占用事件循环。
+    """
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+    level = request.user_level if request.user_level in ("doctor", "patient") else "doctor"
+    state = QAState(question=request.question, user_level=level)
+    t0 = time.time()
+
+    def _push(item):
+        # worker 在线程池里执行，必须经 call_soon_threadsafe 回到事件循环
+        loop.call_soon_threadsafe(queue.put_nowait, item)
+
+    def on_stage(payload):
+        _push({"event": "stage", "data": payload})
+
+    def worker():
+        try:
+            run_qa(state, _get_fetcher(), on_stage=on_stage)
+            rec = _qa_log_rec(state, request.question, level, t0)
+            _write_qa_log(rec)
+            logger.info(
+                f"QA流完成: 问题='{request.question[:30]}' 意图={state.intent}"
+                f" 审核={(state.review or {}).get('verdict')}/conf={state.confidence}"
+                f"/回环={(state.review or {}).get('retries', 0)} 总{rec['total_s']}s"
+            )
+            _push({"event": "done", "data": _qa_response(state)})
+        except Exception as e:
+            logger.error(f"QA 流问答出错: {str(e)}")
+            _push({"event": "error", "data": {"message": str(e)}})
+        finally:
+            _push(None)
+
+    loop.run_in_executor(None, worker)
+
+    async def gen():
+        yield _sse({"event": "start", "data": {
+            "trace_id": state.trace_id,
+            "stages": [{"stage": i, "label": STAGE_LABELS[i]} for i in range(1, 6)],
+        }})
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield _sse(item)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
 
 def get_node_color(category):
     """根据节点类别返回颜色"""
