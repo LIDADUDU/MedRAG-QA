@@ -275,4 +275,10 @@ doc_retrieval:
   doc_candidate_k: 20        # Doc 路 FAISS 召回深度
   doc_quota_max: 2           # 单次回答中 Doc 路最多占的条数（有入围时保底 1 条）
   doc_min_score: 0.20        # 归一化 rerank 分低于此值不占配额
+  # S6a 查询改写（A 提召回）：词典归一 + 多变体并集；rewrite_llm_enabled 第二轮实验才开
+  rewrite_enabled: false
+  rewrite_max_variants: 3
+  rewrite_llm_enabled: false
+  rewrite_llm_model: qwen2.5
+  rewrite_llm_timeout: 12
   note: "S5b 指南库（6 篇糖尿病/高血压，data/docs_gl/）；回退 S5a 段落库改回 data/docs/ 三路径"

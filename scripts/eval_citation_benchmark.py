@@ -246,16 +246,26 @@ class FaissFunnel:
         self._ready = True
 
     def rank_of(self, query, gold_chunk_id, k=50):
+        """S6a：与生产同款多变体查询（expand_queries），取金标准在各变体中的最好排名。"""
         self._ensure()
-        q = self._np.asarray(
-            self._encode(self._model, self._tok, BGE_QUERY_PREFIX + query),
-            dtype=self._np.float32)
-        self._faiss.normalize_L2(q)
-        _, I = self._index.search(q, k=min(k, int(self._index.ntotal)))
-        for rank, row in enumerate(I[0]):
-            if row >= 0 and str(self._order[row]) == gold_chunk_id:
-                return rank + 1
-        return None
+        from utils.doc_retrieval import effective_settings, expand_queries  # noqa: PLC0415
+        try:
+            variants = expand_queries(query, effective_settings()) or [query]
+        except Exception:  # noqa: BLE001
+            variants = [query]
+        best = None
+        for v in variants:
+            q = self._np.asarray(
+                self._encode(self._model, self._tok, BGE_QUERY_PREFIX + v),
+                dtype=self._np.float32)
+            self._faiss.normalize_L2(q)
+            _, I = self._index.search(q, k=min(k, int(self._index.ntotal)))
+            for rank, row in enumerate(I[0]):
+                if row >= 0 and str(self._order[row]) == gold_chunk_id:
+                    r = rank + 1
+                    best = r if best is None else min(best, r)
+                    break
+        return best
 
 
 def run_bench(limit=None, host=None):

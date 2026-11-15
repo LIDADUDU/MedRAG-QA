@@ -24,6 +24,13 @@ S5d 段落格式清洗（2026-11-15 用户拍板）：
   PDF 文本层带原排版痕迹（硬断行 / ［263］文献角标 / 字体私有区乱码 / 异常空格），
   统一在 chunk 切定 + 页码断言之后净化 text/section，再编码入索引——
   切段边界与 chunk_id 保持不变（引用基准金标准依赖 ID 稳定）。
+
+S6a 全角归一（2026-11-15 提召回复盘补课）：
+  GL04/GL06 等 PDF 字体把拉丁字母/数字存成全角（ＧＬＰ￣１ＲＡ、２型）且用
+  Yi 区假标点（ꎬꎮꎻ）代替逗号句号——查询侧是半角，向量天然对不上。
+  clean_text 增补：假标点映射 → ￣连字符归一 → NFKC 全角转半角，再走角标
+  剥除（NFKC 会把［］转成 []，故顺序必须在角标规则之前）；norm_text 同步
+  NFKC，保证页码断言两侧口径一致。依旧不动 chunk_id。
 """
 import datetime
 import hashlib
@@ -31,6 +38,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 import faiss
 import numpy as np
@@ -75,7 +83,14 @@ RE_HEADING = re.compile(
 
 
 def norm_text(s: str) -> str:
+    # 注意：保持「全角字母/数字被剥掉」的原始口径——MIN_CHUNK_CHARS 过滤依赖它
+    # 的历史行为，改了会挪动 chunk 边界、破坏金标准 ID（S6a 实测 976→988）。
     return re.sub(r"[^0-9A-Za-z一-鿿]", "", s or "")
+
+
+def norm_key(s: str) -> str:
+    """页码断言专用：NFKC 归一后再走 norm_text，与 clean_text 后的 chunk 同口径。"""
+    return norm_text(unicodedata.normalize("NFKC", s or ""))
 
 
 # ---- S5d 段落格式清洗：在 chunk 切定后净化，不改 chunk_id ----
@@ -89,6 +104,8 @@ RE_CITE_TYPE = re.compile(
     r"[［\[]\s*(?:[JMDCNSPZ]|EB|DB)(?:\s*/\s*(?:OL|CD))?\s*[］\]]", re.IGNORECASE
 )
 RE_PUA = re.compile(r"[\ue000-\uf8ff\ufeff\ufffd\u00ad]")
+# GL04/GL06 字体把中文标点存进 Yi 区（U+A3AC/A3AE/A3BB），映射回真标点
+_RE_WEIRD_PUNCT = str.maketrans({"ꎬ": "，", "ꎮ": "。", "ꎻ": "；"})
 _CJK = r"\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef"
 RE_SPACES = re.compile(r"[ \t　]{2,}")
 RE_CJK_SPACE = re.compile(r"(?<=[" + _CJK + r"])[ \t　]+(?=[" + _CJK + r"])")
@@ -99,12 +116,15 @@ def _is_cjk(ch: str) -> bool:
 
 
 def clean_text(s: str) -> str:
-    """单段文本净化：去乱码/文献角标 → 硬断行合并 → 空格归一。"""
+    """单段文本净化：乱码/假标点 → 全角归一 → 去文献角标 → 硬断行合并 → 空格归一。"""
     if not s:
         return s
     s = RE_PUA.sub("", s)        # PDF 字体私有区乱码 / 替换符 / 软连字符
-    s = RE_CITE.sub("", s)       # ［263］［264， 265］［933-935］类文献角标
-    s = RE_CITE_TYPE.sub("", s)  # ［J］［EB/OL］类文献类型标签
+    s = s.translate(_RE_WEIRD_PUNCT)                     # ꎬꎮꎻ → ，。；
+    s = s.replace("￣", "-")                              # 全角横线当连字符用的场景
+    s = unicodedata.normalize("NFKC", s)                 # 全角字母/数字/括号 → 半角
+    s = RE_CITE.sub("", s)       # [263]［264， 265］[933-935]类文献角标
+    s = RE_CITE_TYPE.sub("", s)  # [J]［EB/OL］类文献类型标签
     out = ""
     for p in (part.strip() for part in s.split("\n")):
         if not p:
@@ -279,9 +299,9 @@ def embed_chunks(chunks, model, tokenizer):
 def validate_pages(chunks, page_texts_by_doc):
     ok = bad = 0
     for c in chunks:
-        key = norm_text(c["text"])[:10]
+        key = norm_key(c["text"])[:10]
         pages = page_texts_by_doc[c["doc_id"]]
-        alltext = norm_text("".join(
+        alltext = norm_key("".join(
             pages.get(p, "") for p in range(c["pdf_page"], c["pdf_page_end"] + 1)
         ))
         if key and key in alltext:

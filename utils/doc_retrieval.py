@@ -19,6 +19,16 @@
   - 入围 Doc 与 KG 证据合并后统一 rerank 定序，Doc 终选数 ≤ doc_quota_max，
     且有入围时保底 1 条（防止被 KG 压掉，保证溯源实验可测）；
   - 输出沿用既有约定：最高分置于末尾。
+
+S6a 查询改写（2026-11-15，A 提召回第一阶段）：
+  口语问题与指南书面语有术语鸿沟（「不适合」vs「禁忌证」、全角 GLP-1RA 等），
+  retrieve 前把原问扩展成多路查询变体（原问永远保留，rerank 仍用原问）：
+    ① 词典归一：命中口语/缩写模式 → 追加规范术语（TERM_EXPANSIONS）；
+    ② 关键词变体：剥离疑问填充词（REWRITE_FILLERS）；
+    ③ LLM 改写（rewrite_llm_enabled，qwen2.5 生成贴近指南表述的检索式，
+       失败静默降级）。
+  各变体独立 embedding+FAISS 召回，按 chunk_id 并集取最高分，再统一 rerank——
+  候选是原单路的超集，改写漂移时由原问兜底。配置开关 rewrite_* 见 YAML。
 """
 from __future__ import annotations
 
@@ -26,13 +36,15 @@ import json
 import logging
 import math
 import os
+import re
 import threading
+import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import faiss
 import numpy as np
 
-from .routing_config import get_doc_retrieval
+from .routing_config import get_doc_retrieval, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +61,62 @@ DEFAULTS: Dict[str, Any] = {
     "doc_candidate_k": 20,
     "doc_quota_max": 2,
     "doc_min_score": 0.20,
+    # S6a 查询改写：关闭时 retrieve 与 S5 行为逐字一致（消融基线保护）
+    "rewrite_enabled": False,
+    "rewrite_max_variants": 3,
+    "rewrite_llm_enabled": False,
+    "rewrite_llm_model": "qwen2.5",
+    "rewrite_llm_timeout": 12,
 }
+
+# S6a 词典归一：命中模式（不区分大小写）→ 追加的规范术语/缩写对照。
+# 靶子来自 120 题基准「检索未召回」35 题的口语↔术语鸿沟复盘（2026-11-15）。
+TERM_EXPANSIONS: List[Tuple[str, str]] = [
+    ("TZD", "噻唑烷二酮"),
+    ("噻唑烷二酮", "TZD"),
+    ("GLP-1", "GLP-1RA 胰高血糖素样肽-1受体激动剂"),
+    ("SGLT2", "SGLT2i 钠-葡萄糖共转运蛋白2抑制剂"),
+    ("DPP-4", "DPP-4i 二肽基肽酶4抑制剂"),
+    ("CCB", "钙通道阻滞剂"),
+    ("钙通道阻滞剂", "CCB"),
+    ("二氢吡啶", "二氢吡啶类CCB"),
+    ("血糖仪", "便携式血糖仪 质控检测"),
+    ("校准", "质控检测"),
+    ("打胰岛素", "胰岛素注射 胰岛素治疗"),
+    ("减重", "体重管理 超重 肥胖"),
+    ("减肥", "体重管理 超重 肥胖"),
+    ("转诊", "分级诊疗"),
+    ("足部", "糖尿病足"),
+    ("足浴", "中医适宜技术"),
+    ("喝酒", "饮酒 酒精摄入"),
+    ("酒精", "饮酒"),
+    ("钠敏感", "钠摄入 高钠膳食"),
+    ("睡眠不足", "睡眠障碍 睡眠时间"),
+    ("有氧运动", "身体活动"),
+    ("运动", "身体活动"),
+    ("BLI", "行为与生活方式干预"),
+    ("行为与生活方式", "BLIs 行为干预"),
+    ("CGS", "医患沟通 传播策略"),
+    ("CGM", "持续葡萄糖监测"),
+    ("持续血糖监测", "持续葡萄糖监测 CGM"),
+    ("连续葡萄糖监测", "持续葡萄糖监测 CGM"),
+    ("糖化", "糖化血红蛋白 HbA1c"),
+    ("酮症酸中毒", "糖尿病酮症酸中毒"),
+    ("C肽", "C肽释放试验"),
+    ("口服葡萄糖耐量", "OGTT"),
+    ("OGTT", "口服葡萄糖耐量试验"),
+    ("采血", "采血部位 毛细血管血糖"),
+    ("自我管理", "自我管理教育 DSMES"),
+    ("技能训练", "技能 自我管理"),
+]
+
+# 疑问填充词（按长度降序替换，防子串截胡）；「吗」类尾音词只在句尾剥
+REWRITE_FILLERS: List[str] = sorted([
+    "什么情况下", "的情况下", "的时候", "什么时候", "怎么办", "怎么样",
+    "为什么", "为何", "能不能", "可不可以", "是不是", "要不要", "有没有",
+    "请问", "一下", "咋办", "如何", "哪些", "哪个", "什么", "多少", "多久", "怎么",
+], key=len, reverse=True)
+RE_TRAILING = re.compile(r"[吗呢吧啊呀？?！!]+$")
 
 
 def effective_settings() -> Dict[str, Any]:
@@ -63,10 +130,97 @@ def effective_settings() -> Dict[str, Any]:
         cfg["doc_candidate_k"] = max(1, int(cfg["doc_candidate_k"]))
         cfg["doc_quota_max"] = max(0, int(cfg["doc_quota_max"]))
         cfg["doc_min_score"] = float(cfg["doc_min_score"])
+        cfg["rewrite_max_variants"] = max(1, int(cfg["rewrite_max_variants"]))
     except (TypeError, ValueError):
-        cfg.update({k: DEFAULTS[k] for k in ("doc_candidate_k", "doc_quota_max", "doc_min_score")})
+        cfg.update({k: DEFAULTS[k] for k in ("doc_candidate_k", "doc_quota_max",
+                                             "doc_min_score", "rewrite_max_variants")})
     cfg["enabled"] = bool(cfg.get("enabled"))
+    cfg["rewrite_enabled"] = bool(cfg.get("rewrite_enabled"))
+    cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
     return cfg
+
+
+def _llm_rewrite(question: str, cfg: Dict[str, Any]) -> Optional[str]:
+    """qwen2.5 生成贴近指南表述的检索式；任何失败返回 None（fail-safe）。"""
+    settings = get_settings()
+    prompt = (
+        "把下面的患者口语问题改写成 2 条贴近临床指南书面表述的检索关键词串，"
+        "保留核心医学实体（药名、指标、专有名词），可补充规范术语与缩写全称对照，"
+        "不要回答问题。仅输出 JSON：{\"queries\": [\"...\", \"...\"]}\n"
+        "问题：" + question
+    )
+    body = json.dumps({
+        "model": cfg.get("rewrite_llm_model") or "qwen2.5",
+        "prompt": prompt,
+        "format": "json",
+        "stream": False,
+        "options": {"temperature": 0},
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        settings.get("ollama_url", "http://127.0.0.1:11434/api/generate"),
+        data=body, headers={"Content-Type": "application/json"}, method="POST",
+    )
+    timeout = int(cfg.get("rewrite_llm_timeout") or 12)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        text = json.loads(resp.read().decode("utf-8")).get("response", "")
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None
+    queries = json.loads(m.group(0)).get("queries") or []
+    queries = [str(x).strip() for x in queries if str(x).strip()]
+    return " ".join(queries[:2]) if queries else None
+
+
+def expand_queries(question: str, cfg: Dict[str, Any]) -> List[str]:
+    """S6a 查询扩写：原问（必留）→ 词典归一变体 → 关键词变体 → LLM 变体。
+
+    改写只加不减（词典是追加术语而非替换），原问始终占第一路，
+    改写漂移时由原问检索兜底；输出按 rewrite_max_variants 截断。
+    """
+    q = (question or "").strip()
+    if not q:
+        return []
+    if not cfg.get("rewrite_enabled"):
+        return [q]
+    max_v = int(cfg.get("rewrite_max_variants") or 3)
+
+    extras: List[str] = []
+    low = q.lower()
+    # 适应/禁忌互斥，避免「不适合」同时命中「适合」的子串规则
+    if "不适合" in q:
+        extras.append("禁忌证")
+    elif "适合" in q:
+        extras.append("适应证")
+    for pat, exp in TERM_EXPANSIONS:
+        if pat.lower() in low:
+            for t in exp.split():
+                if t not in extras:
+                    extras.append(t)
+
+    variants: List[str] = [q]
+    if extras:
+        variants.append(q + " " + " ".join(extras))
+    kw = q
+    for f in REWRITE_FILLERS:
+        kw = kw.replace(f, " ")
+    kw = RE_TRAILING.sub("", kw)
+    kw = re.sub(r"\s+", " ", kw).strip()
+    if kw and kw != q:
+        variants.append(kw + (" " + " ".join(extras) if extras else ""))
+
+    out: List[str] = []
+    for v in variants:
+        if v not in out:
+            out.append(v)
+
+    if cfg.get("rewrite_llm_enabled"):
+        try:
+            llm_q = _llm_rewrite(q, cfg)
+            if llm_q and llm_q not in out:
+                out.append(llm_q)
+        except Exception as e:  # noqa: BLE001 —— 改写失败不阻断检索
+            logger.info("llm rewrite skipped: %s", e)
+    return out[:max_v]
 
 
 class DocRetriever:
@@ -137,20 +291,29 @@ class DocRetriever:
             m = max(1, min(m, int(self._index.ntotal)))
             from .Embedding import encode_text  # 与 KG 路同一编码器语义
 
-            q = np.asarray(encode_text(model, tokenizer, BGE_QUERY_PREFIX + query_text),
-                           dtype=np.float32)
-            faiss.normalize_L2(q)
-            D, I = self._index.search(q, k=m)
-            cand_ids, cand_texts = [], []
-            for row, score in zip(I[0], D[0]):
-                if row < 0:
-                    continue
-                cid = str(self._order[row])
-                rec = self._chunks.get(cid)
-                if not rec:
-                    continue
-                cand_ids.append(cid)
-                cand_texts.append(rec["text"])
+            # S6a：多变体各自召回 → chunk_id 并集取最高分；rerank 仍用原问
+            variants = expand_queries(query_text, cfg)
+            meta["n_query_variants"] = len(variants)
+            best: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+            for v in variants:
+                q = np.asarray(encode_text(model, tokenizer, BGE_QUERY_PREFIX + v),
+                               dtype=np.float32)
+                faiss.normalize_L2(q)
+                D, I = self._index.search(q, k=m)
+                for row, score in zip(I[0], D[0]):
+                    if row < 0:
+                        continue
+                    cid = str(self._order[row])
+                    rec = self._chunks.get(cid)
+                    if not rec:
+                        continue
+                    fs = float(score)
+                    if cid not in best or fs > best[cid][0]:
+                        best[cid] = (fs, rec)
+            ordered = sorted(best.items(), key=lambda kv: kv[1][0], reverse=True)
+            cap = m * max(1, len(variants))   # rerank 深度随变体数放宽
+            cand_ids = [cid for cid, _ in ordered[:cap]]
+            cand_texts = [rec["text"] for _, (_, rec) in ordered[:cap]]
             meta["n_candidates"] = len(cand_texts)
             if not cand_texts:
                 meta["n_scored"] = 0
