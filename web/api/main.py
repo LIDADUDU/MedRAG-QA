@@ -207,7 +207,7 @@ def _qa_log_rec(state, question, level, t0):
         "reasoning": state.reasoning,
         "intent": None,          # 由 state.to_log_fields() 覆盖为真值
         "confidence": None,      # 由 state.to_log_fields() 覆盖为 S4 审核值
-        "traceability": None,    # S5 双路 RAG / 节点溯源填充
+        "traceability": state.traceability,  # S5a：Doc 路启用时为等长溯源列表，否则 None
     }
     rec.update(state.to_log_fields())   # S1/S2/S3/S4 的可观测补充字段
     return rec
@@ -220,8 +220,12 @@ def _write_qa_log(rec):
 
 
 def _qa_response(state):
-    """与 S4 的 /qa 返回结构逐字一致；/qa/stream 的 done 事件复用它。"""
-    return {
+    """与 S4 的 /qa 返回结构逐字一致；/qa/stream 的 done 事件复用它。
+
+    S5a：Doc 路启用时追加 traceability（响应 14 键）；默认关闭时不追加，
+    与 S4 的 13 键响应逐字节一致——消融基线保护。
+    """
+    resp = {
         "answer": state.final,
         "knowledges": state.evidences,
         "reasoning": state.reasoning,
@@ -239,6 +243,9 @@ def _qa_response(state):
         "confidence": state.confidence,
         "review": state.review or None,
     }
+    if state.traceability is not None:
+        resp["traceability"] = state.traceability
+    return resp
 
 
 def _sse(obj):

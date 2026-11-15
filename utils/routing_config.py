@@ -174,6 +174,9 @@ def _build(data: Any) -> Dict[str, Any]:
         # S4：审核规则参数与路由参数同走单一配置源，改 YAML 即热更新。
         # 值域由 utils/review.py 的 DEFAULT_REVIEW 兜底，任何缺项都不阻断 /qa。
         "review": dict(data.get("review") or {}),
+        # S5a：Doc-RAG 双路开关与融合参数。缺段时为 {}，由
+        # utils/doc_retrieval.py 的 DEFAULTS 兜底（默认 enabled=False）。
+        "doc_retrieval": dict(data.get("doc_retrieval") or {}),
     }
 
 
@@ -219,6 +222,7 @@ def _minimal_data() -> Dict[str, Any]:
             "out_of_scope": "（路由配置不可用，已启用最小降级表）您的问题暂未进入医学知识检索。",
         },
         "qic_mapping": {"enabled": False, "aliases": {}},
+        "doc_retrieval": {"enabled": False},
     }
 
 
@@ -288,6 +292,11 @@ def get_qic_mapping() -> Dict[str, Any]:
 def get_review_config() -> Dict[str, Any]:
     """S4 ReviewAgent 的审核阈值 / 词表 / 回环参数；缺项由 review.DEFAULT_REVIEW 补齐。"""
     return _ensure_loaded()["review"]
+
+
+def get_doc_retrieval() -> Dict[str, Any]:
+    """S5a Doc-RAG 双路开关与融合参数；缺项由 doc_retrieval.DEFAULTS 补齐。"""
+    return _ensure_loaded()["doc_retrieval"]
 
 
 def config_path() -> str:

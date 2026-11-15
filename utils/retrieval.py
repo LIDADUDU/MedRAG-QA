@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List
 
 from .qa_state import QAState
+from .routing_config import get_doc_retrieval
 
 
 def _evidence_brief(evidences: List[str]) -> str:
@@ -22,13 +23,59 @@ def _evidence_brief(evidences: List[str]) -> str:
     ) or "（无命中依据）"
 
 
+def _doc_fusion(state: QAState, fetcher: Any, meta: Dict[str, Any]) -> None:
+    """S5a：Doc 段落路召回 + 配额/归一化 rerank 融合（仅 enabled=true 时调用）。
+
+    任何异常降级 KG-only 并写入 meta['doc']['error']，绝不影响 /qa 主链路。
+    成功时覆盖 state.evidences / state.traceability，并把统计并进 meta['doc']。
+    """
+    from .doc_retrieval import DocRetriever, effective_settings, fuse_kg_doc
+
+    cfg = effective_settings()
+    top_k = int(meta.get("top_k") or 3)
+    try:
+        t0 = time.time()
+        doc_items, dmeta = DocRetriever.get().retrieve(
+            state.question, fetcher.model, fetcher.tokenizer, fetcher.reranker,
+            fetcher.base_dir, top_m=cfg["doc_candidate_k"],
+        )
+        texts, trace, fmeta = fuse_kg_doc(
+            state.question, list(state.evidences), doc_items, fetcher.reranker,
+            top_k=top_k, quota_max=cfg["doc_quota_max"], min_score=cfg["doc_min_score"],
+        )
+        state.evidences = texts
+        state.traceability = trace
+        dmeta.update(fmeta)
+        dmeta["fusion_s"] = round(time.time() - t0, 2)
+        meta["doc"] = dmeta
+        if fmeta.get("n_doc_in_final", 0) or dmeta.get("n_candidates"):
+            state.step(
+                f"③ 检索（Doc 路）：段落候选 {dmeta.get('n_candidates', 0)} 条 → "
+                f"配额入围 {fmeta.get('n_doc_picks', 0)} 条 → 终选 "
+                f"{fmeta.get('n_doc_in_final', 0)} 条"
+                f"（chunk: {', '.join(fmeta.get('doc_chunk_ids') or []) or '—'}）。"
+            )
+    except Exception as e:  # noqa: BLE001 —— Doc 路故障必须降级为 KG-only
+        meta["doc"] = {"enabled": True, "error": "%s: %s" % (type(e).__name__, e)}
+        state.traceability = [{"source": "KG-RAG"} for _ in state.evidences]
+
+
 def retrieval_agent(state: QAState, fetcher: Any) -> QAState:
-    """② 检索执行器：按 RetrievalPlan 调 KG-RAG 工具，写入 evidences / 轨迹。"""
+    """② 检索执行器：按 RetrievalPlan 调 KG-RAG 工具，写入 evidences / 轨迹。
+
+    S5a：doc_retrieval.enabled=true 时并联 Doc 段落路并融合；默认 false，
+    本函数行为与 S4 逐字一致（含 reasoning 文本），保证消融基线可比。
+    """
     t0 = time.time()
     evidences, meta = fetcher.retrieve(state.question, state.plan)
     state.evidences = evidences
     state.retrieval_s = time.time() - t0
     meta["retrieval_s"] = round(state.retrieval_s, 2)
+
+    doc_cfg = get_doc_retrieval()
+    if (doc_cfg.get("enabled") and state.plan is not None
+            and getattr(state.plan, "focus", "none") != "none"):
+        _doc_fusion(state, fetcher, meta)
     state.retrieval_meta = meta
 
     thr = meta.get("rerank_threshold")
@@ -39,6 +86,6 @@ def retrieval_agent(state: QAState, fetcher: Any) -> QAState:
         f"{'开' if meta['expand_graph'] else '关'} → rerank"
         f"（阈值 {thr if thr is not None else '关闭'}"
         f"{'，阈值不足已回退' if meta.get('threshold_relaxed') else ''}），"
-        f"命中 {len(evidences)} 条依据：{_evidence_brief(evidences)}；"
+        f"命中 {len(state.evidences)} 条依据：{_evidence_brief(state.evidences)}；"
     )
     return state
