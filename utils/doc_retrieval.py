@@ -170,6 +170,8 @@ class DocRetriever:
                     "guideline": rec.get("guideline"),
                     "page": rec.get("pdf_page"),
                     "section": rec.get("section"),
+                    # S5d：PDF 文件名（data/guidelines/ 下），前端拼跳转链接用
+                    "pdf": rec.get("pdf"),
                 })
             meta["n_scored"] = len(items)
             meta["score_max"] = round(items[0]["score"], 3) if items else None
@@ -197,6 +199,9 @@ def _doc_trace(d: Dict[str, Any]) -> Dict[str, Any]:
             t["page"] = d["page"]
         if d.get("section"):
             t["section"] = d["section"]
+        # S5d：点击跳转用；老索引无 pdf 字段时按「指南名.pdf」兜底
+        # （data/guidelines/ 六篇文件名与 guideline 展示名一一对应）
+        t["pdf"] = d.get("pdf") or (str(d["guideline"]) + ".pdf")
     return t
 
 
@@ -243,7 +248,7 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
             annotated.append({"text": text, "score": s, "path": "doc",
                               "chunk_id": d["chunk_id"], "source": d["source"],
                               "guideline": d.get("guideline"), "page": d.get("page"),
-                              "section": d.get("section")})
+                              "section": d.get("section"), "pdf": d.get("pdf")})
         else:
             annotated.append({"text": text, "score": s, "path": "kg"})
 

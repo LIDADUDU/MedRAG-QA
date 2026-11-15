@@ -38,6 +38,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# S5d：指南 PDF 静态服务（引用来源行「点击跳转 PDF 对应页」用）。
+# 挂在 /qa/guidelines 子路径下——前端 http-proxy 的 /qa 前缀匹配直达，
+# 不改 vite.config.js、不重启前端；浏览器 PDF 阅读器认 #page=N 锚点。
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+_GL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'guidelines')
+if os.path.isdir(_GL_DIR):
+    app.mount("/qa/guidelines", StaticFiles(directory=_GL_DIR), name="guidelines")
+
 # 初始化知识获取器
 fetcher = MedicalKnowledgeFetcher()
 

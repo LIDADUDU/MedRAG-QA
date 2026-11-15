@@ -10,14 +10,20 @@
   ④ 不写 Neo4j、不重启服务。
 
 段落记录字段（traceability / 前端 isCitation 消费）：
-  chunk_id / doc_id / guideline / pdf_page / pdf_page_end / printed_page /
+  chunk_id / doc_id / guideline / pdf / pdf_page / pdf_page_end / printed_page /
   section / text / n_chars / has_figure / source
+  （pdf = data/guidelines/ 下的文件名，供前端拼「点击跳转 PDF 对应页」链接）
 
 中文期刊 PDF 四坑处理（2026-11-15 讨论定）：
   - 双栏串读：按 bbox 分左右栏，栏内按 y 排序；
   - 页眉页脚：页面上下 8% 且短文本/期刊特征行 → 过滤，页码数字收进 printed_page；
   - 跨页段落：同 section 内按块顺序流入 chunk，自然跨页（chunk 记 pdf_page~pdf_page_end）；
   - 插图页：文本 < 120 字且含图片 → 整页排除并记录（has_figure，不进索引）。
+
+S5d 段落格式清洗（2026-11-15 用户拍板）：
+  PDF 文本层带原排版痕迹（硬断行 / ［263］文献角标 / 字体私有区乱码 / 异常空格），
+  统一在 chunk 切定 + 页码断言之后净化 text/section，再编码入索引——
+  切段边界与 chunk_id 保持不变（引用基准金标准依赖 ID 稳定）。
 """
 import datetime
 import hashlib
@@ -34,7 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.Embedding import LoadModel, encode_text  # noqa: E402
 
 GUIDELINE_DIR = "data/guidelines"
-OUT_DIR = "data/docs_gl"
+# 可选 argv[1] 覆盖产出目录（staging 重建 → mv 原子替换用）
+OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else "data/docs_gl"
 BATCH_PRINT = 500
 MAX_CHUNK_CHARS = 600
 MIN_CHUNK_CHARS = 40
@@ -69,6 +76,56 @@ RE_HEADING = re.compile(
 
 def norm_text(s: str) -> str:
     return re.sub(r"[^0-9A-Za-z一-鿿]", "", s or "")
+
+
+# ---- S5d 段落格式清洗：在 chunk 切定后净化，不改 chunk_id ----
+RE_CITE = re.compile(
+    r"[［\[]\s*\d{1,4}(?:\s*[-–—⁃~～]\s*\d{1,4})?"
+    r"(?:\s*[，,、]\s*\d{1,4}(?:\s*[-–—⁃~～]\s*\d{1,4})?)*\s*[］\]]"
+)
+# 参考文献类型标签［J］［M］［EB/OL］——仅此形态剥除；
+# ［血糖水平>13.9 mmol/L…］［如钠⁃葡萄糖…］类正文注释保留不动
+RE_CITE_TYPE = re.compile(
+    r"[［\[]\s*(?:[JMDCNSPZ]|EB|DB)(?:\s*/\s*(?:OL|CD))?\s*[］\]]", re.IGNORECASE
+)
+RE_PUA = re.compile(r"[\ue000-\uf8ff\ufeff\ufffd\u00ad]")
+_CJK = r"\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef"
+RE_SPACES = re.compile(r"[ \t　]{2,}")
+RE_CJK_SPACE = re.compile(r"(?<=[" + _CJK + r"])[ \t　]+(?=[" + _CJK + r"])")
+
+
+def _is_cjk(ch: str) -> bool:
+    return bool(re.match("[" + _CJK + "]", ch))
+
+
+def clean_text(s: str) -> str:
+    """单段文本净化：去乱码/文献角标 → 硬断行合并 → 空格归一。"""
+    if not s:
+        return s
+    s = RE_PUA.sub("", s)        # PDF 字体私有区乱码 / 替换符 / 软连字符
+    s = RE_CITE.sub("", s)       # ［263］［264， 265］［933-935］类文献角标
+    s = RE_CITE_TYPE.sub("", s)  # ［J］［EB/OL］类文献类型标签
+    out = ""
+    for p in (part.strip() for part in s.split("\n")):
+        if not p:
+            continue
+        if not out:
+            out = p
+            continue
+        # 中文接中文直接连；涉及拉丁/数字侧补一个空格保住词界
+        out += p if (_is_cjk(out[-1]) and _is_cjk(p[0])) else " " + p
+    out = RE_SPACES.sub(" ", out)
+    out = RE_CJK_SPACE.sub("", out)   # 「维格列 」类夹在汉字间的残留空格
+    return out.strip()
+
+
+def clean_chunks(chunks):
+    """切定后的 chunk 统一净化 text/section（chunk_id / 页码不动）。"""
+    for c in chunks:
+        c["text"] = clean_text(c["text"])
+        c["section"] = clean_text(c.get("section") or "")
+        c["n_chars"] = len(c["text"])
+    return chunks
 
 
 def extract_page(page):
@@ -168,6 +225,7 @@ def flow_to_chunks(doc, flow, page_texts):
                 "chunk_id": "%s-p%03d-c%02d" % (doc_ord, ps, chunk_seq),
                 "doc_id": doc["doc_id"],
                 "guideline": doc["guideline"],
+                "pdf": doc["file"],
                 "pdf_page": ps,
                 "pdf_page_end": pe,
                 "printed_page": None,
@@ -263,6 +321,11 @@ def main():
     vstats = validate_pages(all_chunks, page_texts_by_doc)
     print("page_assert:", vstats, flush=True)
 
+    # S5d：页码断言（基于原文）通过后再净化文本，chunk_id 保持不变
+    clean_chunks(all_chunks)
+    n_marker = sum(1 for c in all_chunks if RE_CITE.search(c["text"]) or RE_PUA.search(c["text"]))
+    print("cleanup done; chunks still with markers/PUA:", n_marker, flush=True)
+
     model, tokenizer = LoadModel()
     arr = embed_chunks(all_chunks, model, tokenizer)
     chunk_ids = [c["chunk_id"] for c in all_chunks]
@@ -286,6 +349,7 @@ def main():
         "index": "IndexFlatIP (L2-normalized, cosine)",
         "encoder": "utils/Embedding.LoadModel + encode_text (bge-large-zh-v1.5)",
         "chunking": "block-flow by section, max %d chars, figure pages excluded" % MAX_CHUNK_CHARS,
+        "text_cleanup": "S5d: strip PUA/citation-markers, join hard line-breaks, normalize spaces (post-chunk, ids stable)",
         "page_assert": vstats,
         "docs": docs_meta,
     }

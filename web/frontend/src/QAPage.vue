@@ -96,7 +96,7 @@
           <!-- 依据知识：沿用 S4 旧版 details 折叠样式；每条留 data-evidence-index，S5 按条挂载溯源 -->
           <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
             <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
-            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from" :class="{ 'is-citation': isCitation(m.traceability[j]) }">来源：{{ sourceText(m.traceability[j]) }}</div></div>
+            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from" :class="{ 'is-citation': isCitation(m.traceability[j]) }">来源：<a v-if="pdfUrl(m.traceability[j])" class="qa-cite-link" :href="pdfUrl(m.traceability[j])" target="_blank" rel="noopener" title="打开指南 PDF 对应页">{{ sourceText(m.traceability[j]) }}</a><template v-else>{{ sourceText(m.traceability[j]) }}</template></div></div>
           </details>
           <div v-else-if="m.stages && m.text && m.shortCircuit" class="qa-src-empty">本问为意图短路，未检索知识图谱</div>
         </div>
@@ -236,6 +236,13 @@ const sourceText = (t) => {
   const doc = t.doc != null ? String(t.doc) : ''
   if (doc.indexOf('KNW') === 0 || t.source === 'knowledge.json') return '同源段落库（S5a 测试语料）'
   return '图谱证据 · 暂无原文坐标'
+}
+// S5d：引用点击跳转——后端 /qa/guidelines/ 静态挂载 PDF，#page=N 落到物理页
+const pdfUrl = (t) => {
+  if (!isCitation(t) || t.page == null) return ''
+  const pdf = t.pdf || (t.guideline ? t.guideline + '.pdf' : '')
+  if (!pdf) return ''
+  return '/qa/guidelines/' + encodeURIComponent(pdf) + '#page=' + t.page
 }
 
 const applyFinal = (msg, data) => {
@@ -516,6 +523,9 @@ const ask = async () => {
 }
 .qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #64748b; white-space: normal; }
 .qa-src-from.is-citation { color: #1e40af; }
+/* S5d：可点击引用——跳指南 PDF 对应页 */
+.qa-cite-link { color: #1e40af; text-decoration: underline; cursor: pointer; }
+.qa-cite-link:hover { color: #1d4ed8; }
 .qa-src-empty { margin-top: 10px; font-size: 12px; color: #94a3b8; }
 
 .qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: #f7f8fa; }
