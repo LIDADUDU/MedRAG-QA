@@ -87,6 +87,7 @@ class QAState:
     # ---- ③ 组织（S3）----
     draft: str = ""
     generation_s: float = 0.0
+    reasoning_chain: Dict[str, Any] = field(default_factory=dict)  # S3：证据 → 推论 → 结论
 
     # ---- ④ 审核（S4）----
     review: Optional[Dict[str, Any]] = None
@@ -112,11 +113,11 @@ class QAState:
         self.reasoning_trace.append(text)
 
     def to_log_fields(self) -> Dict[str, Any]:
-        """S1 追加到 qa_log.jsonl 的字段。
+        """S1 起追加到 qa_log.jsonl 的字段（S2 / S3 逐阶段扩充）。
 
         P1 冻结的 13 个键语义不变：此处只把 intent 从 None 变成真值，
-        并追加 S1 的可观测补充字段。confidence / traceability 仍留给
-        S4 审核闭环 / S5 节点溯源，S1 不侵占。
+        并追加各阶段的可观测补充字段。confidence / traceability 仍留给
+        S4 审核闭环 / S5 节点溯源，S3 不侵占。
         """
         r = self.intent_result
         return {
@@ -131,4 +132,6 @@ class QAState:
             # ---- S2：检索策略与 Prompt 合成的可观测快照 ----
             "retrieval_meta": self.retrieval_meta or None,
             "prompt_profile": self.prompt_profile or None,
+            # ---- S3：结构化 CoT（可展示 / 可落盘 / 可回放）----
+            "reasoning_chain": self.reasoning_chain or None,
         }

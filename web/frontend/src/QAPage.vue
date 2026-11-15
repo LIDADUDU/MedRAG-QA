@@ -33,9 +33,32 @@
             <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
             <div class="qa-src-item" v-for="(k, j) in m.knowledges" :key="j">{{ k }}</div>
           </details>
-          <details v-if="m.reasoning" class="qa-cot">
-            <summary>🧠 推理过程</summary>
-            <div class="qa-cot-body">{{ m.reasoning }}</div>
+          <details v-if="m.reasoningChain || m.reasoning" class="qa-cot">
+            <summary>🧠 推理过程<span v-if="m.reasoningChain" class="qa-cot-badge">结构化 CoT</span></summary>
+            <div v-if="m.reasoningChain" class="qa-cot-chain">
+              <div class="qa-cot-step">
+                <div class="qa-cot-step-h">① 证据 <em>{{ m.reasoningChain.evidence.length }} 条</em></div>
+                <div v-for="(e, j) in m.reasoningChain.evidence" :key="j" class="qa-cot-line">{{ j + 1 }}. {{ e }}</div>
+                <div v-if="!m.reasoningChain.evidence.length" class="qa-cot-line">（短路路径，未触发检索，无依据）</div>
+              </div>
+              <div class="qa-cot-step">
+                <div class="qa-cot-step-h">② 推论</div>
+                <div class="qa-cot-line">{{ m.reasoningChain.inference }}</div>
+              </div>
+              <div class="qa-cot-step">
+                <div class="qa-cot-step-h">③ 结论</div>
+                <div class="qa-cot-line qa-cot-conclusion">{{ m.reasoningChain.conclusion }}</div>
+              </div>
+              <div class="qa-cot-meta">
+                意图 {{ m.reasoningChain.intent_label }} · 骨架 {{ m.reasoningChain.profile.reply_style }} ·
+                风险 {{ m.reasoningChain.profile.risk_level }} ·
+                {{ m.reasoningChain.profile.disclaimer ? '需免责' : '无免责要求' }}
+              </div>
+            </div>
+            <div v-if="m.reasoning" class="qa-cot-body">
+              <div class="qa-cot-raw-h">完整状态轨迹（可回放）</div>
+              {{ m.reasoning }}
+            </div>
           </details>
         </div>
       </div>
@@ -103,6 +126,8 @@ const ask = async () => {
       shortCircuit: !!data.short_circuit,
       retrievalMeta: data.retrieval_meta || null,
       promptProfile: data.prompt_profile || null,
+      // S3：结构化 CoT（证据 → 推论 → 结论）
+      reasoningChain: data.reasoning_chain || null,
     })
   } catch (e) {
     messages.value.push({ role: 'assistant', text: '请求出错：' + e.message, knowledges: [], reasoning: null })
@@ -275,6 +300,51 @@ const ask = async () => {
   color: #5b21b6;
   line-height: 1.75;
   white-space: pre-wrap;
+}
+/* S3：结构化推理链（证据 → 推论 → 结论） */
+.qa-cot-badge {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #6d28d9;
+  font-size: 11px;
+  font-weight: 500;
+}
+.qa-cot-chain { margin-top: 8px; }
+.qa-cot-step {
+  margin-bottom: 8px;
+  padding: 10px 13px;
+  background: #faf8ff;
+  border-left: 3px solid #8b5cf6;
+  border-radius: 0 10px 10px 0;
+}
+.qa-cot-step-h {
+  font-weight: 600;
+  color: #6d28d9;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+.qa-cot-step-h em { font-style: normal; font-weight: 400; opacity: .75; margin-left: 4px; }
+.qa-cot-line {
+  color: #5b21b6;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12.5px;
+}
+.qa-cot-conclusion { color: #1e293b; }
+.qa-cot-meta {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #8b8fa3;
+  line-height: 1.6;
+}
+.qa-cot-raw-h {
+  font-weight: 600;
+  font-size: 11.5px;
+  opacity: .8;
+  margin-bottom: 4px;
 }
 
 .qa-composer {

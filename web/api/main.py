@@ -191,19 +191,21 @@ class QARequest(BaseModel):
 
 @app.post("/qa")
 async def qa_endpoint(request: QARequest):
-    """QA 问答接口（S2 编排）。
+    """QA 问答接口（S3 编排）。
 
-    流程：意图中枢 →（非医学短路 | RetrievalAgent → 生成执行器）→ 审核占位 → 落盘。
+    流程：意图中枢 →（非医学短路 | RetrievalAgent → 生成执行器 → ComposerAgent）
+          → 审核占位 → 落盘。
     意图仍是流程第一个节点、唯一决策点；检索策略由 RetrievalPlan 全量驱动
     （focus / candidate_k / expand_graph / rerank_threshold / top_k）。
-    详版日志：提问 / 依据知识 / 回答 / 分阶段耗时 / 意图与检索轨迹 -> logs/qa_log.jsonl
+    S3 的 reasoning_chain 为「证据 → 推论 → 结论」结构化推理链，回答文本不改写。
+    详版日志：提问 / 依据知识 / 回答 / 推理链 / 分阶段耗时 / 意图与检索轨迹 -> logs/qa_log.jsonl
     """
     import json as _json, datetime as _dt, time as _time
     try:
         t0 = _time.time()
         level = request.user_level if request.user_level in ("doctor", "patient") else "doctor"
         state = QAState(question=request.question, user_level=level)
-        run_qa(state, _get_fetcher())   # ① → ② → ③ → ⑤（④ 短路时跳过）
+        run_qa(state, _get_fetcher())   # ① → ② → ③ → ④ 组织 → ⑤ 审核占位
 
         answer = state.final
         knowledges = state.evidences
@@ -245,6 +247,8 @@ async def qa_endpoint(request: QARequest):
             "short_circuit": state.short_circuit,
             "retrieval_meta": state.retrieval_meta or None,
             "prompt_profile": state.prompt_profile or None,
+            # ---- S3 新增：结构化 CoT，前端推理链面板消费 ----
+            "reasoning_chain": state.reasoning_chain or None,
         }
     except Exception as e:
         logger.error(f"QA 问答出错: {str(e)}")

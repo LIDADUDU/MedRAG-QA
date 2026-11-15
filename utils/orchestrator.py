@@ -1,4 +1,4 @@
-"""轻量自研编排层（S1 建立，S2 接入检索与生成执行器，S2.5 配置化）。
+"""轻量自研编排层（S1 建立，S2 接入检索与生成执行器，S2.5 配置化，S3 接入语言组织）。
 
 评审稿 §3④：metagpt Team 面向线性 SOP 与消息广播，而本系统需要条件路由
 （意图分流）、并行（KG + 文档双路）、回环（审核否决后重检索）。因此 Agent
@@ -9,13 +9,15 @@
     ① intent_agent      S1 已接入（唯一决策点）；S2.5 起读 config/intent_routing.yaml
     ② retrieval_agent   S2 已接入：见 utils/retrieval.py，按 plan 调 retrieve()
     ③ generation_agent  S2 已接入：生成执行器（工具层 compose 的薄封装）
-    ④ ComposerAgent     S3 待接入：结构化 CoT（证据 → 推论 → 结论）
+    ④ ComposerAgent     S3 已接入：结构化 CoT（证据 → 推论 → 结论）
     ⑤ ReviewAgent       S4 待接入：事实核查 / 逻辑一致 / 医学规范 + 否决回环
     Doc-RAG 双路       S5 待接入：外源文档 + 节点级溯源
 
 S2 起 answer_question() 不再是线上入口，/qa 统一走 run_qa(state, fetcher)。
 S2.5：分类体系 / 检索策略 / 回复偏向 / 阈值 / 拒答文案统一由
 utils/routing_config.py 单点读取配置，Agent 只消费 QAState。
+S3：ComposerAgent 不调用大模型、不改写回答文本，只把已落盘的证据与状态序列
+组织成三段推理链，保证 P1/S1/S2/S2.5 的回答文本消融基线逐字可比。
 """
 import time
 
@@ -26,6 +28,7 @@ from .intent import (
     should_short_circuit,
 )
 from .retrieval import retrieval_agent
+from .composer import composer_agent
 from .routing_config import get_fixed_reply, get_settings
 
 
@@ -64,8 +67,8 @@ def intent_agent(state: QAState) -> QAState:
 def generation_agent(state: QAState, fetcher) -> QAState:
     """③ 生成执行器：把检索证据 + PromptProfile 交给工具层生成答案。
 
-    S3 将在此节点之前/之上叠加 ComposerAgent，输出结构化 CoT；
-    本阶段只保留一步轨迹，避免与 S3 的职责重叠。
+    S3 的 ComposerAgent 在此之后组织结构化 CoT；本节点只负责生成原始回答，
+    不改写文本，保证与 S2.5 消融基线逐字可比。
     """
     if state.short_circuit:
         return state
@@ -86,12 +89,17 @@ def generation_agent(state: QAState, fetcher) -> QAState:
 
 
 def run_qa(state: QAState, fetcher) -> QAState:
-    """S2 完整编排入口：意图 → （短路 | 检索 → 生成）→ 审核占位。"""
+    """S3 完整编排入口：意图 →（短路 | 检索 → 生成 → 组织）→ 审核占位。
+
+    ComposerAgent 对短路路径同样输出一条「拒答推理链」，保证前端与日志口径一致。
+    """
     intent_agent(state)
     if state.short_circuit:
+        composer_agent(state)
         return state
     retrieval_agent(state, fetcher)
     generation_agent(state, fetcher)
+    composer_agent(state)
     state.step("⑤ 审核：未启用（S4 预留），confidence 暂不计算。")
     return state
 
