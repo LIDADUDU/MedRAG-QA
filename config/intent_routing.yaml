@@ -203,3 +203,62 @@ qic_mapping:
   source: "CBLUE / KUAKE-QIC (11 类)"
   note: "仅用于 S6 离线评测；注意 QIC「病情诊断」更接近本系统 etiology，勿直接同名映射。"
   aliases: {}
+
+# S4 审核闭环：ReviewAgent 规则层参数（线上生效，改这里不触发 --reload）
+# 三类检查：事实核查 / 逻辑一致性 / 医学规范性；否决回环最多 max_retry 次。
+# 注意：审核模型选型（评审稿 §6 待决策点 3，glm4 判官）尚未拍板，S4 先落地
+# 确定性规则层（可解释、零额外 LLM 调用、可离线评测）。llm_judge 仅为 S4.5
+# 预留字段，当前 enabled=false 且不生效；不要据此认为已启用大模型判官。
+review:
+  enabled: true
+  max_retry: 1
+  min_support_ratio: 0.12        # 结论 2-gram 在检索依据中的覆盖率下限
+  min_answer_chars: 10
+  refusal_head_chars: 80         # 诚实拒答措辞需出现在开头这段内才算「主旨是拒答」
+  pass_threshold: 0.60           # confidence ≥ 该值且无 fail -> verdict=pass
+  base_score: 1.00
+  warn_penalty: 0.12
+  fail_penalty: 0.30
+  no_evidence_penalty: 0.25
+  relaxed_penalty: 0.10
+  short_circuit_confidence: 0.95 # 短路固定拒答不检索不生成，视为可信
+  retry_top_k_bonus: 2           # 否决回环时放宽的检索深度
+  retry_disable_threshold: true  # 否决回环时关闭 rerank 阈值过滤
+  caveat: "审核提示：依据不足或存在存疑项，请结合临床判断谨慎参考，必要时咨询专科医师。"
+  # 医学规范性：绝对化 / 保证性用语命中即判 reject，不回环
+  absolute_claim_patterns:
+    - "保证治愈"
+    - "根治"
+    - "百分百"
+    - "100%"
+    - "绝对安全"
+    - "无需就医"
+    - "自行停药"
+    - "包治"
+    - "一定能治好"
+  # 高风险意图（risk_level=high 或 disclaimer=true）与患者受众要求出现的提示
+  disclaimer_patterns:
+    - "遵医嘱"
+    - "咨询医生"
+    - "咨询医师"
+    - "就医"
+    - "医生指导"
+    - "医师指导"
+    - "专业医师"
+    - "临床判断"
+    - "不建议自行"
+    - "请在医生"
+  # 0 依据时若结论已诚实声明无法回答，降为 warn 而非 fail
+  honest_refusal_patterns:
+    - "无法回答"
+    - "依据不足"
+    - "知识不足"
+    - "暂无"
+    - "没有找到"
+    - "不足以"
+    - "不能据此"
+    - "未提供"
+  llm_judge:
+    enabled: false
+    model: "glm4"
+    note: "S4.5 待用户拍板审核模型后实施；S4 仅规则层生效"

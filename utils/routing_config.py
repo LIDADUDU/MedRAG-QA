@@ -171,6 +171,9 @@ def _build(data: Any) -> Dict[str, Any]:
         "llm_prompt": llm_prompt,
         "fixed_replies": dict(data.get("fixed_replies") or {}),
         "qic_mapping": dict(data.get("qic_mapping") or {}),
+        # S4：审核规则参数与路由参数同走单一配置源，改 YAML 即热更新。
+        # 值域由 utils/review.py 的 DEFAULT_REVIEW 兜底，任何缺项都不阻断 /qa。
+        "review": dict(data.get("review") or {}),
     }
 
 
@@ -280,6 +283,11 @@ def get_fixed_reply(name: str) -> str:
 def get_qic_mapping() -> Dict[str, Any]:
     """S6 离线评测层使用；线上不消费。"""
     return _ensure_loaded()["qic_mapping"]
+
+
+def get_review_config() -> Dict[str, Any]:
+    """S4 ReviewAgent 的审核阈值 / 词表 / 回环参数；缺项由 review.DEFAULT_REVIEW 补齐。"""
+    return _ensure_loaded()["review"]
 
 
 def config_path() -> str:

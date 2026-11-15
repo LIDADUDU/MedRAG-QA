@@ -27,6 +27,12 @@
               检索 {{ m.retrievalMeta.focus }} · {{ m.retrievalMeta.n_candidates }} 候选 → {{ m.knowledges.length }} 条依据
             </span>
             <span v-if="m.promptProfile" class="qa-tag qa-tag-level">{{ m.promptProfile.level === 'patient' ? '患者模式' : '医生模式' }}</span>
+            <span v-if="m.review" class="qa-tag"
+                  :class="['pass', 'skipped'].includes(m.review.verdict) ? 'qa-tag-review-ok' : 'qa-tag-review-warn'">
+              {{ verdictLabels[m.review.verdict] || m.review.verdict }}
+              <em v-if="m.review.confidence != null"> {{ (m.review.confidence * 100).toFixed(0) }}%</em>
+              <em v-if="m.review.retries"> · 回环 {{ m.review.retries }} 次</em>
+            </span>
           </div>
           <div class="qa-text">{{ m.text }}</div>
           <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
@@ -53,6 +59,23 @@
                 意图 {{ m.reasoningChain.intent_label }} · 骨架 {{ m.reasoningChain.profile.reply_style }} ·
                 风险 {{ m.reasoningChain.profile.risk_level }} ·
                 {{ m.reasoningChain.profile.disclaimer ? '需免责' : '无免责要求' }}
+              </div>
+            </div>
+            <!-- S4：审核闭环（三类检查 + 可解释置信度 + 回环记录） -->
+            <div v-if="m.review" class="qa-review">
+              <div class="qa-review-h">
+                ⑤ 审核闭环 <em>{{ verdictLabels[m.review.verdict] || m.review.verdict }}</em>
+                <span v-if="m.review.retries">· 否决回环 {{ m.review.retries }} 次</span>
+              </div>
+              <div v-for="(ck, key) in m.review.checks" :key="key" class="qa-review-item">
+                <span class="qa-review-st" :class="'st-' + ck.status">{{ statusIcons[ck.status] || '·' }}</span>
+                <b>{{ (m.review.check_labels || {})[key] || key }}</b>：{{ ck.detail }}
+              </div>
+              <div v-if="m.review.caveat" class="qa-review-caveat">⚠ {{ m.review.caveat }}</div>
+              <div v-if="m.review.confidence != null" class="qa-review-score">
+                confidence {{ m.review.confidence }} ·
+                <span v-for="(v, k) in m.review.score_breakdown" :key="k">{{ k }} {{ v > 0 ? '+' : '' }}{{ v }}　</span>
+                <span v-if="m.review.llm_judge === false">· 规则层审核（LLM 判官未启用）</span>
               </div>
             </div>
             <div v-if="m.reasoning" class="qa-cot-body">
@@ -94,6 +117,13 @@ const question = ref('')
 const loading = ref(false)
 const msgBox = ref(null)
 const userLevel = ref('doctor')
+// S4：审核结论与三类检查的展示文案（与 utils/review.py 的 verdict/status 对齐）
+const verdictLabels = {
+  pass: '✓ 审核通过', flagged: '⚠ 审核存疑', revise: '↻ 审核回环',
+  reject: '⚠ 审核未通过', skipped: '○ 短路免审', disabled: '○ 审核关闭',
+  error: '⚠ 审核不可用'
+}
+const statusIcons = { pass: '✓', warn: '!', fail: '✕', skipped: '○' }
 const messages = ref([
   { role: 'assistant', text: '你好，我是医学问答助手。提问后我会先检索医学知识图谱，再严格依据检索到的知识作答，并给出依据。', knowledges: [], reasoning: null }
 ])
@@ -128,6 +158,9 @@ const ask = async () => {
       promptProfile: data.prompt_profile || null,
       // S3：结构化 CoT（证据 → 推论 → 结论）
       reasoningChain: data.reasoning_chain || null,
+      // S4：审核闭环（verdict / confidence / 三类检查 / 回环记录）
+      confidence: data.confidence ?? null,
+      review: data.review || null,
     })
   } catch (e) {
     messages.value.push({ role: 'assistant', text: '请求出错：' + e.message, knowledges: [], reasoning: null })
@@ -269,6 +302,9 @@ const ask = async () => {
 .qa-tag-retrieval { background: #ecfdf5; color: #047857; border-color: #d1fae5; }
 .qa-tag-level { background: #fff7ed; color: #b45309; border-color: #fed7aa; }
 .qa-tag-skip { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; }
+/* S4：审核结论标签 */
+.qa-tag-review-ok { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.qa-tag-review-warn { background: #fff7ed; color: #b45309; border-color: #fed7aa; }
 
 .qa-src, .qa-cot {
   margin-top: 10px;
@@ -345,6 +381,55 @@ const ask = async () => {
   font-size: 11.5px;
   opacity: .8;
   margin-bottom: 4px;
+}
+/* S4：审核闭环卡片 */
+.qa-review {
+  margin-top: 8px;
+  padding: 10px 13px;
+  background: #f8fafc;
+  border-left: 3px solid #0f766e;
+  border-radius: 0 10px 10px 0;
+  font-size: 12px;
+}
+.qa-review-h {
+  font-weight: 600;
+  color: #0f766e;
+  margin-bottom: 7px;
+}
+.qa-review-h em { font-style: normal; margin-left: 6px; color: #047857; }
+.qa-review-h span { font-weight: 400; opacity: .75; margin-left: 6px; }
+.qa-review-item { color: #475569; line-height: 1.7; margin-bottom: 3px; }
+.qa-review-item b { font-weight: 600; color: #334155; }
+.qa-review-st {
+  display: inline-block;
+  width: 17px;
+  height: 17px;
+  line-height: 17px;
+  text-align: center;
+  border-radius: 50%;
+  margin-right: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #475569;
+}
+.qa-review-st.st-pass { background: #d1fae5; color: #047857; }
+.qa-review-st.st-warn { background: #fef3c7; color: #b45309; }
+.qa-review-st.st-fail { background: #fee2e2; color: #b91c1c; }
+.qa-review-caveat {
+  margin-top: 7px;
+  padding: 7px 10px;
+  background: #fff7ed;
+  color: #9a3412;
+  border-radius: 8px;
+  line-height: 1.6;
+}
+.qa-review-score {
+  margin-top: 7px;
+  font-size: 11px;
+  color: #8b8fa3;
+  line-height: 1.7;
+  word-break: break-word;
 }
 
 .qa-composer {

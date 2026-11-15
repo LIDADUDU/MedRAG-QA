@@ -191,21 +191,23 @@ class QARequest(BaseModel):
 
 @app.post("/qa")
 async def qa_endpoint(request: QARequest):
-    """QA 问答接口（S3 编排）。
+    """QA 问答接口（S4 编排）。
 
     流程：意图中枢 →（非医学短路 | RetrievalAgent → 生成执行器 → ComposerAgent）
-          → 审核占位 → 落盘。
+          → ReviewAgent 审核闭环（最多 1 次否决回环）→ 落盘。
     意图仍是流程第一个节点、唯一决策点；检索策略由 RetrievalPlan 全量驱动
     （focus / candidate_k / expand_graph / rerank_threshold / top_k）。
-    S3 的 reasoning_chain 为「证据 → 推论 → 结论」结构化推理链，回答文本不改写。
-    详版日志：提问 / 依据知识 / 回答 / 推理链 / 分阶段耗时 / 意图与检索轨迹 -> logs/qa_log.jsonl
+    S3 的 reasoning_chain 为「证据 → 推论 → 结论」结构化推理链；S4 的
+    confidence 由规则化审核层可解释扣分计算，审核不改写回答文本。
+    详版日志：提问 / 依据知识 / 回答 / 推理链 / 审核结果 / 分阶段耗时
+              / 意图与检索轨迹 -> logs/qa_log.jsonl
     """
     import json as _json, datetime as _dt, time as _time
     try:
         t0 = _time.time()
         level = request.user_level if request.user_level in ("doctor", "patient") else "doctor"
         state = QAState(question=request.question, user_level=level)
-        run_qa(state, _get_fetcher())   # ① → ② → ③ → ④ 组织 → ⑤ 审核占位
+        run_qa(state, _get_fetcher())   # ① → ② → ③ → ④ 组织 → ⑤ 审核闭环（可回环 1 次）
 
         answer = state.final
         knowledges = state.evidences
@@ -222,10 +224,10 @@ async def qa_endpoint(request: QARequest):
             # P1 冻结的扩展字段（语义不变；S1 起 reasoning 为完整可审计轨迹）
             "reasoning": state.reasoning,
             "intent": None,          # 由 state.to_log_fields() 覆盖为真值
-            "confidence": None,      # S4 审核闭环填充
+            "confidence": None,      # 由 state.to_log_fields() 覆盖为 S4 审核值
             "traceability": None,    # S5 双路 RAG / 节点溯源填充
         }
-        rec.update(state.to_log_fields())   # S1 + S2 的可观测补充字段
+        rec.update(state.to_log_fields())   # S1/S2/S3/S4 的可观测补充字段
         log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'logs', 'qa_log.jsonl')
         with open(log_path, 'a', encoding='utf-8') as fp:
             fp.write(_json.dumps(rec, ensure_ascii=False) + '\n')
@@ -233,7 +235,9 @@ async def qa_endpoint(request: QARequest):
             f"QA完成: 问题='{request.question[:30]}' 意图={state.intent}"
             f"({state.intent_label}/{state.intent_result.method}) 短路={state.short_circuit}"
             f" focus={state.retrieval_meta.get('focus') if state.retrieval_meta else None}"
-            f" 依据{len(knowledges)}条 总{rec['total_s']}s"
+            f" 依据{len(knowledges)}条"
+            f" 审核={(state.review or {}).get('verdict')}/conf={state.confidence}"
+            f"/回环={(state.review or {}).get('retries', 0)} 总{rec['total_s']}s"
         )
         return {
             "answer": answer,
@@ -249,6 +253,9 @@ async def qa_endpoint(request: QARequest):
             "prompt_profile": state.prompt_profile or None,
             # ---- S3 新增：结构化 CoT，前端推理链面板消费 ----
             "reasoning_chain": state.reasoning_chain or None,
+            # ---- S4 新增：审核结论与可解释置信度 ----
+            "confidence": state.confidence,
+            "review": state.review or None,
         }
     except Exception as e:
         logger.error(f"QA 问答出错: {str(e)}")
