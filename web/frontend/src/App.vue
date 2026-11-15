@@ -11,6 +11,7 @@ const currentView = ref('qa')  // 默认进入医学问答（剔除出题后 QA 
 
 // 切换视图的方法
 import QAPage from './QAPage.vue'
+import GuidelineLibrary from './GuidelineLibrary.vue'
 
 const sidebarOpen = ref(false)
 const graphKeyword = ref('')  // 知识图谱独立搜索关键词（解耦出题）
@@ -428,6 +429,7 @@ watch(currentView, (newView) => {
     
     <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
       <QAPage v-if="currentView === 'qa'" />
+      <GuidelineLibrary v-if="currentView === 'library'" />
       <!-- QAChat 已移除（QAPage 取代） -->
       <!-- 左侧导航栏 -->
       <div class="left-navigation" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
@@ -461,6 +463,15 @@ watch(currentView, (newView) => {
             </a>
           </li>
           
+          <li class="nav-item" :class="{ active: currentView === 'library' }">
+            <a href="#" class="nav-link" @click.prevent="switchView('library')">
+              <span class="nav-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="16" y2="11"/></svg>
+              </span>
+              <span class="nav-text">指南知识库</span>
+            </a>
+          </li>
+
           <!-- 知识点菜单已移除（功能被 QA 依据列表替代） -->
         </ul>
       </div>

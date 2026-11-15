@@ -1,0 +1,228 @@
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+
+const docs = ref([])
+const totalChunks = ref(0)
+const builtAt = ref('')
+const loading = ref(true)
+const errorMsg = ref('')
+
+const selectedDocId = ref('')
+const detail = ref(null)
+const detailLoading = ref(false)
+const activePage = ref(null)
+const sectionFilter = ref('')
+
+const searchQuery = ref('')
+const searchResults = ref(null)
+const searching = ref(false)
+
+const inSearch = computed(() => searchResults.value !== null)
+
+const selectedDoc = computed(() => docs.value.find(d => d.doc_id === selectedDocId.value) || null)
+
+const visibleChunks = computed(() => {
+  let list = inSearch.value ? (searchResults.value.items || []) : (detail.value?.chunks || [])
+  if (!inSearch.value) {
+    if (activePage.value !== null) list = list.filter(c => c.pdf_page === activePage.value)
+    const kw = sectionFilter.value.trim()
+    if (kw) list = list.filter(c => (c.section || '').includes(kw))
+  }
+  return list
+})
+
+const pdfUrl = (c) => {
+  if (!c.pdf || !c.pdf_page) return ''
+  return '/qa/guidelines/' + encodeURIComponent(c.pdf) + '#page=' + c.pdf_page
+}
+
+const shortSection = (s) => {
+  const t = (s || '').trim()
+  return t.length > 44 ? t.slice(0, 44) + '…' : t
+}
+
+async function getJson(url) {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error('HTTP ' + r.status)
+  return await r.json()
+}
+
+async function loadDocs() {
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    const data = await getJson('/qa/library/docs')
+    if (!data.ok) throw new Error(data.error || '文档库未构建')
+    docs.value = data.docs || []
+    totalChunks.value = data.n_chunks || 0
+    builtAt.value = data.built_at || ''
+    if (docs.value.length && !selectedDocId.value) await selectDoc(docs.value[0].doc_id)
+  } catch (e) {
+    errorMsg.value = '文档库加载失败：' + e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function selectDoc(id) {
+  selectedDocId.value = id
+  activePage.value = null
+  sectionFilter.value = ''
+  detail.value = null
+  detailLoading.value = true
+  try {
+    const data = await getJson('/qa/library/docs/' + encodeURIComponent(id))
+    if (!data.ok) throw new Error(data.error || '读取失败')
+    detail.value = data
+  } catch (e) {
+    errorMsg.value = '指南段落加载失败：' + e.message
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function runSearch() {
+  const q = searchQuery.value.trim()
+  if (!q) { clearSearch(); return }
+  searching.value = true
+  errorMsg.value = ''
+  try {
+    const data = await getJson('/qa/library/search?q=' + encodeURIComponent(q) + '&limit=100')
+    if (!data.ok) throw new Error(data.error || '检索失败')
+    searchResults.value = data
+  } catch (e) {
+    errorMsg.value = '检索失败：' + e.message
+  } finally {
+    searching.value = false
+  }
+}
+
+function clearSearch() {
+  searchQuery.value = ''
+  searchResults.value = null
+}
+
+function openDocPdf() {
+  const d = selectedDoc.value
+  if (d && d.file) window.open('/qa/guidelines/' + encodeURIComponent(d.file), '_blank', 'noopener')
+}
+
+onMounted(loadDocs)
+</script>
+
+<template>
+  <div class="gl-root">
+    <div class="gl-head">
+      <div>
+        <h2>指南知识库</h2>
+        <p class="gl-sub">按指南 → 页码 → 段落排布 · 共 {{ docs.length }} 篇 / {{ totalChunks }} 段<span v-if="builtAt"> · 构建于 {{ builtAt }}</span></p>
+      </div>
+      <div class="gl-search">
+        <input v-model="searchQuery" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
+        <button :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
+        <button v-if="inSearch" class="gl-clear" @click="clearSearch">清除</button>
+      </div>
+    </div>
+
+    <div v-if="errorMsg" class="gl-error">{{ errorMsg }}</div>
+    <div v-if="loading" class="gl-loading">正在加载文档库…</div>
+
+    <div v-else class="gl-grid">
+      <aside class="gl-col gl-docs">
+        <div class="gl-col-title">指南列表</div>
+        <div v-for="d in docs" :key="d.doc_id" class="gl-doc" :class="{ on: d.doc_id === selectedDocId && !inSearch }" @click="clearSearch(); selectDoc(d.doc_id)">
+          <div class="gl-doc-name">{{ d.guideline }}</div>
+          <div class="gl-doc-meta">{{ d.n_pages }} 页 · {{ d.n_chunks }} 段</div>
+        </div>
+      </aside>
+
+      <aside class="gl-col gl-pages">
+        <template v-if="inSearch">
+          <div class="gl-col-title">检索结果</div>
+          <div class="gl-hint">「{{ searchResults.q }}」命中 {{ searchResults.n }} 段（上限 100）</div>
+          <div class="gl-hint">检索范围为全部指南的段落原文与章节标签。</div>
+        </template>
+        <template v-else>
+          <div class="gl-col-title">页码目录</div>
+          <div v-if="selectedDoc" class="gl-doc-file">
+            <button class="gl-linkbtn" @click="openDocPdf">打开完整 PDF</button>
+          </div>
+          <div class="gl-page" :class="{ on: activePage === null }" @click="activePage = null">全部段落 · {{ detail?.chunks?.length || 0 }}</div>
+          <div v-for="p in detail?.doc?.pages || []" :key="p.page" class="gl-page" :class="{ on: activePage === p.page }" @click="activePage = p.page">
+            第 {{ p.page }} 页 <span>{{ p.n_chunks }} 段</span>
+          </div>
+          <input v-model="sectionFilter" class="gl-secfilter" placeholder="按章节关键词筛选…" />
+        </template>
+      </aside>
+
+      <section class="gl-col gl-chunks">
+        <div class="gl-col-title">
+          {{ inSearch ? '跨库命中段落' : (selectedDoc?.guideline || '段落原文') }}
+          <span class="gl-count">{{ visibleChunks.length }} 段</span>
+        </div>
+        <div v-if="detailLoading && !inSearch" class="gl-loading">正在加载段落…</div>
+        <div v-else-if="!visibleChunks.length" class="gl-empty">没有匹配的段落。</div>
+        <div v-else class="gl-scroll">
+          <article v-for="c in visibleChunks" :key="c.chunk_id" class="gl-chunk">
+            <div class="gl-chunk-head">
+              <span class="gl-cid">{{ c.chunk_id }}</span>
+              <span class="gl-page-tag">p.{{ c.pdf_page }}</span>
+              <span v-if="c.section" class="gl-sec-tag" :title="c.section">{{ shortSection(c.section) }}</span>
+              <a v-if="pdfUrl(c)" class="gl-pdf" :href="pdfUrl(c)" target="_blank" rel="noopener" :title="'打开 PDF 第 ' + c.pdf_page + ' 页'">打开 PDF 第 {{ c.pdf_page }} 页</a>
+            </div>
+            <div class="gl-chunk-text">{{ c.text }}</div>
+            <div v-if="inSearch" class="gl-chunk-src">{{ c.guideline }}</div>
+          </article>
+        </div>
+      </section>
+    </div>
+
+    <div class="gl-foot">文档库为独立浏览层，与问答检索索引物理隔离；段落由指南 PDF 文本层抽取（非 OCR），点击页码可定位到原 PDF。仅供研究与教学使用，不构成临床诊疗建议。</div>
+  </div>
+</template>
+
+<style scoped>
+.gl-root { height: calc(100vh - 120px); min-height: 560px; display: flex; flex-direction: column; gap: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2937; }
+.gl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.gl-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 500; color: #1e40af; }
+.gl-sub { margin: 0; font-size: 12px; color: #64748b; }
+.gl-search { display: flex; gap: 8px; align-items: center; }
+.gl-search input { width: 320px; padding: 9px 12px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 13px; outline: none; background: #fff; }
+.gl-search input:focus { border-color: #1e40af; }
+.gl-search button { padding: 9px 16px; border: none; border-radius: 8px; background: #1e40af; color: #fff; font-size: 13px; cursor: pointer; }
+.gl-search button:disabled { opacity: .6; cursor: default; }
+.gl-search .gl-clear { background: #eef2f7; color: #475569; }
+.gl-error { padding: 10px 14px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+.gl-loading { padding: 20px; color: #64748b; font-size: 13px; }
+.gl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 200px minmax(0, 1fr); gap: 14px; }
+.gl-col { background: #fff; border: 1px solid #e6ebf1; border-radius: 12px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.gl-col-title { padding: 12px 14px; font-size: 13px; font-weight: 500; color: #1e40af; border-bottom: 1px solid #eef2f7; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+.gl-count { font-size: 12px; font-weight: 400; color: #94a3b8; }
+.gl-docs, .gl-pages { overflow-y: auto; }
+.gl-doc { padding: 11px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+.gl-doc:hover { background: #f8fafc; }
+.gl-doc.on { background: #eef4ff; border-left: 3px solid #1e40af; padding-left: 11px; }
+.gl-doc-name { font-size: 13px; line-height: 1.5; }
+.gl-doc-meta { font-size: 11px; color: #94a3b8; margin-top: 3px; }
+.gl-page { padding: 8px 14px; font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; color: #475569; }
+.gl-page:hover { background: #f8fafc; }
+.gl-page.on { background: #eef4ff; color: #1e40af; }
+.gl-page span { color: #94a3b8; }
+.gl-doc-file { padding: 10px 14px 2px; }
+.gl-linkbtn { border: none; background: none; color: #1e40af; font-size: 12px; text-decoration: underline; cursor: pointer; padding: 0; }
+.gl-hint { padding: 10px 14px; font-size: 12px; color: #64748b; line-height: 1.6; }
+.gl-secfilter { margin: 10px 12px; padding: 7px 9px; border: 1px solid #d7dee8; border-radius: 6px; font-size: 12px; outline: none; }
+.gl-chunks { min-width: 0; }
+.gl-scroll { overflow-y: auto; padding: 4px 0 12px; }
+.gl-chunk { margin: 10px 14px 0; padding: 12px 14px; border: 1px solid #eef2f7; border-radius: 9px; background: #fcfdff; }
+.gl-chunk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.gl-cid { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: #64748b; }
+.gl-page-tag { font-size: 11px; color: #1e40af; background: #eef4ff; border-radius: 4px; padding: 2px 6px; }
+.gl-sec-tag { font-size: 11px; color: #64748b; background: #f1f5f9; border-radius: 4px; padding: 2px 6px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-pdf { margin-left: auto; font-size: 12px; color: #1e40af; text-decoration: underline; white-space: nowrap; }
+.gl-chunk-text { font-size: 13px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; color: #334155; }
+.gl-chunk-src { margin-top: 8px; font-size: 11px; color: #94a3b8; }
+.gl-empty { padding: 24px; color: #94a3b8; font-size: 13px; }
+.gl-foot { flex-shrink: 0; font-size: 11px; color: #94a3b8; line-height: 1.6; }
+@media (max-width: 1200px) { .gl-grid { grid-template-columns: 220px minmax(0, 1fr); } .gl-pages { display: none; } .gl-search input { width: 220px; } }
+</style>

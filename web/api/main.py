@@ -481,6 +481,97 @@ async def search_graph(request: GraphSearchRequest):
         # 返回空结果而不是抛出错误
         return GraphResponse(nodes=[], links=[])
 
+# ---------------------------------------------------------------------------
+# S7 一期：外部知识库（指南浏览层）
+# 设计约束（见 11.15 设计评估）：
+#   * 只读 data/library/，与 QA 检索用的 data/docs_gl/ FAISS 索引物理隔离；
+#   * 不触碰 DocRetriever、/qa 响应结构、qa_log 与任何消融基线；
+#   * 全部挂 /qa/ 前缀，vite 代理零改动；
+#   * 库文件带 mtime 热更新，供二期「上传新指南 → 自动分块」增量刷新。
+# ---------------------------------------------------------------------------
+_LIB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'library')
+_lib_cache = {"stamp": None, "catalog": None, "chunks": [], "by_doc": {}, "error": None}
+
+
+def _lib_load():
+    catalog_path = os.path.join(_LIB_DIR, "catalog.json")
+    chunks_path = os.path.join(_LIB_DIR, "chunks.jsonl")
+    for p in (catalog_path, chunks_path):
+        if not os.path.isfile(p):
+            _lib_cache.update({"stamp": None, "catalog": None, "chunks": [],
+                               "by_doc": {}, "error": "library not built"})
+            return False
+    stamp = "%s;%s" % (os.path.getmtime(catalog_path), os.path.getmtime(chunks_path))
+    if _lib_cache["stamp"] == stamp and _lib_cache["catalog"] is not None:
+        return True
+    try:
+        with open(catalog_path, "r", encoding="utf-8") as fp:
+            catalog = json.load(fp)
+        chunks = []
+        with open(chunks_path, "r", encoding="utf-8") as fp:
+            for line in fp:
+                line = line.strip()
+                if line:
+                    chunks.append(json.loads(line))
+        by_doc = {}
+        for c in chunks:
+            by_doc.setdefault(c.get("doc_id"), []).append(c)
+        _lib_cache.update({"stamp": stamp, "catalog": catalog, "chunks": chunks,
+                           "by_doc": by_doc, "error": None})
+        return True
+    except Exception as e:  # noqa: BLE001 —— 文档库故障绝不影响问答链路
+        _lib_cache["error"] = "%s: %s" % (type(e).__name__, e)
+        return False
+
+
+def _lib_chunk_view(c):
+    return {
+        "chunk_id": c.get("chunk_id"), "doc_id": c.get("doc_id"),
+        "guideline": c.get("guideline"), "pdf": c.get("pdf"),
+        "pdf_page": c.get("pdf_page"), "pdf_page_end": c.get("pdf_page_end"),
+        "section": c.get("section", ""), "text": c.get("text", ""),
+        "n_chars": c.get("n_chars"),
+    }
+
+
+@app.get("/qa/library/docs")
+async def library_docs():
+    if not _lib_load():
+        return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "docs": []}
+    cat = _lib_cache["catalog"]
+    return {"ok": True, "n_docs": cat.get("n_docs", 0), "n_chunks": cat.get("n_chunks", 0),
+            "built_at": cat.get("built_at"), "docs": cat.get("docs", [])}
+
+
+@app.get("/qa/library/docs/{doc_id}")
+async def library_doc_detail(doc_id: str):
+    if not _lib_load():
+        return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "chunks": []}
+    doc = next((d for d in _lib_cache["catalog"].get("docs", []) if d.get("doc_id") == doc_id), None)
+    if doc is None:
+        return {"ok": False, "error": "unknown doc_id", "doc_id": doc_id, "chunks": []}
+    return {"ok": True, "doc": doc,
+            "chunks": [_lib_chunk_view(c) for c in _lib_cache["by_doc"].get(doc_id, [])]}
+
+
+@app.get("/qa/library/search")
+async def library_search(q: str = "", limit: int = 50):
+    if not _lib_load():
+        return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "items": []}
+    q = (q or "").strip()[:100]
+    limit = max(1, min(int(limit or 50), 200))
+    if not q:
+        return {"ok": True, "q": "", "n": 0, "items": []}
+    items = []
+    for c in _lib_cache["chunks"]:
+        hay = "%s %s %s" % (c.get("text") or "", c.get("section") or "", c.get("guideline") or "")
+        if q in hay:
+            items.append(_lib_chunk_view(c))
+            if len(items) >= limit:
+                break
+    return {"ok": True, "q": q, "n": len(items), "items": items}
+
+
 # 健康检查端点
 @app.get("/health")
 async def health_check():
