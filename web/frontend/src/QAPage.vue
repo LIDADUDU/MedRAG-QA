@@ -96,7 +96,7 @@
           <!-- 依据知识：沿用 S4 旧版 details 折叠样式；每条留 data-evidence-index，S5 按条挂载溯源 -->
           <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
             <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
-            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from">来源：{{ sourceText(m.traceability[j]) }}</div></div>
+            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from" :class="{ 'is-citation': isCitation(m.traceability[j]) }">来源：{{ sourceText(m.traceability[j]) }}</div></div>
           </details>
           <div v-else-if="m.stages && m.text && m.shortCircuit" class="qa-src-empty">本问为意图短路，未检索知识图谱</div>
         </div>
@@ -220,11 +220,22 @@ const totalElapsed = (m) => {
   return vals.length ? vals.reduce((a, b) => a + b, 0) : null
 }
 const onProcessToggle = (m, e) => { m.processOpen = e.target.open }
-// S5 溯源：traceability 为空时整块不渲染，一旦后端填充即按条显示来源
+// S5 溯源：traceability 为空时整块不渲染，一旦后端填充即按条显示来源。
+// 口径（2026-11-15 拍板 A）：没有原文坐标就不冒充文献引用——
+// S5a 阶段只标链路来源（图谱/段落库），内部得分仅存 qa_log 不进界面；
+// S5b 指南库接入后 traceability 带 guideline/page，自动显示「指南名 · 第 X 页 · §章节」。
+const isCitation = (t) => !!(t && typeof t === 'object' && (t.guideline || t.page != null))
 const sourceText = (t) => {
   if (typeof t === 'string') return t
-  return [t.node_id || t.node, t.doc || t.source,
-          t.score != null ? '得分 ' + Number(t.score).toFixed(3) : ''].filter(Boolean).join(' · ')
+  if (!t) return ''
+  if (isCitation(t)) {
+    return [t.guideline,
+            t.page != null ? '第 ' + t.page + ' 页' : '',
+            t.section ? '§' + t.section : ''].filter(Boolean).join(' · ')
+  }
+  const doc = t.doc != null ? String(t.doc) : ''
+  if (doc.indexOf('KNW') === 0 || t.source === 'knowledge.json') return '同源段落库（S5a 测试语料）'
+  return '图谱证据 · 暂无原文坐标'
 }
 
 const applyFinal = (msg, data) => {
@@ -503,7 +514,8 @@ const ask = async () => {
   border-radius: 0 10px 10px 0; color: #475569;
   line-height: 1.75; white-space: pre-wrap; word-break: break-word;
 }
-.qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #1e40af; white-space: normal; }
+.qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #64748b; white-space: normal; }
+.qa-src-from.is-citation { color: #1e40af; }
 .qa-src-empty { margin-top: 10px; font-size: 12px; color: #94a3b8; }
 
 .qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: #f7f8fa; }
