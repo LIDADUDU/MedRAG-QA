@@ -18,14 +18,17 @@
       <div v-for="(m, i) in messages" :key="i" class="qa-row" :class="m.role">
         <div class="qa-avatar">{{ m.role === 'user' ? '问' : '答' }}</div>
         <div class="qa-col">
-          <!-- 处理过程：5 个固定阶段槽位，默认只显示小标题，点开才看详情 -->
-          <details v-if="m.stages" class="qa-process" open>
+          <!-- 思考过程：只渲染已到达的阶段（逐张出现），完成后自动收起成一行 -->
+          <details v-if="m.stages && visibleStages(m).length" class="qa-process"
+                   :open="m.processOpen !== false" @toggle="onProcessToggle(m, $event)">
             <summary>
-              <span class="qa-process-h">处理过程</span>
-              <span class="qa-process-sub">{{ doneCount(m) }} / 5 步</span>
+              <span class="qa-process-h">思考过程</span>
+              <span class="qa-process-sub">
+                {{ doneCount(m) }} / 5 步<span v-if="totalElapsed(m) != null"> · {{ totalElapsed(m).toFixed(2) }}s</span>
+              </span>
             </summary>
             <div class="qa-stages">
-              <div v-for="s in m.stages" :key="s.stage" class="qa-stage" :class="'is-' + s.state">
+              <div v-for="s in visibleStages(m)" :key="s.stage" class="qa-stage" :class="'is-' + s.state">
                 <details class="qa-stage-details">
                   <summary>
                     <span class="qa-stage-no">{{ s.stage }}</span>
@@ -46,17 +49,19 @@
                     <div v-if="s.stage === 1" class="qa-line"><b>检索计划</b> {{ planText(s.detail.plan) }}</div>
                     <div v-if="s.stage === 1 && s.detail.short_circuit" class="qa-line">意图短路：不调用知识检索与大模型，直接返回固定答复。</div>
 
+                    <!-- ② 只留检索策略与元数据；证据全文在下方「依据知识」独立区，避免重复 -->
                     <div v-if="s.stage === 2" class="qa-line"><b>检索策略</b> {{ planText(s.detail.retrieval_meta) }}</div>
-                    <div v-if="s.stage === 2" class="qa-line"><b>依据知识</b> {{ (s.detail.knowledges || []).length }} 条</div>
-                    <div v-for="(k, j) in (s.detail.knowledges || [])" :key="j" class="qa-evidence">{{ j + 1 }}. {{ k }}</div>
-                    <div v-if="s.stage === 2 && !(s.detail.knowledges || []).length" class="qa-line">（短路路径，未触发检索，无依据）</div>
+                    <div v-if="s.stage === 2" class="qa-line"><b>命中依据</b> {{ s.detail.n_knowledges || 0 }} 条 · 全文见下方「依据知识」</div>
+                    <div v-if="s.stage === 2" class="qa-line qa-meta">{{ retrievalMetaText(s.detail.retrieval_meta) }}</div>
+                    <div v-if="s.stage === 2 && !s.detail.n_knowledges" class="qa-line">（短路路径，未触发检索，无依据）</div>
 
                     <div v-if="s.stage === 3" class="qa-line"><b>回答受众</b> {{ levelText(s.detail.prompt_profile) }}</div>
                     <div v-if="s.stage === 3" class="qa-line"><b>回复偏向</b> {{ (s.detail.prompt_profile || {}).reply_style || '—' }}</div>
                     <div v-if="s.stage === 3" class="qa-line">回答正文见下方气泡，此处不重复展示。</div>
 
-                    <div v-if="s.stage === 4" class="qa-line"><b>证据</b> {{ chainOf(s.detail.reasoning_chain).evidence.length }} 条</div>
-                    <div v-for="(e, j) in chainOf(s.detail.reasoning_chain).evidence" :key="j" class="qa-evidence">{{ j + 1 }}. {{ e }}</div>
+                    <!-- ④ 才是 CoT 本体；证据全文同样不重复 -->
+                    <div v-if="s.stage === 4" class="qa-line"><b>CoT</b> 证据 → 推论 → 结论</div>
+                    <div v-if="s.stage === 4" class="qa-line"><b>证据</b> {{ chainOf(s.detail.reasoning_chain).evidence.length }} 条 · 全文见下方「依据知识」</div>
                     <div v-if="s.stage === 4" class="qa-line"><b>推论</b> {{ chainOf(s.detail.reasoning_chain).inference || '—' }}</div>
                     <div v-if="s.stage === 4" class="qa-line">结论逐字复制最终回答，见下方气泡，此处不重复展示。</div>
                     <div v-if="s.stage === 4" class="qa-line qa-meta">
@@ -78,10 +83,6 @@
                       规则层审核，LLM 判官未启用；审核只标注，不改写回答文本。
                     </div>
                     <div v-if="s.stage === 5 && !s.detail.review" class="qa-line">审核结果尚未返回。</div>
-
-                    <div v-if="s.trace && s.trace.length" class="qa-stage-trace">
-                      <div v-for="(t, j) in s.trace" :key="j" class="qa-trace-line">{{ t }}</div>
-                    </div>
                   </div>
                 </details>
               </div>
@@ -92,12 +93,15 @@
           <div v-else-if="m.role === 'assistant' && m.stages && !m.error" class="qa-text qa-thinking">正在处理…</div>
           <div v-if="m.error" class="qa-error">{{ m.error }}</div>
 
-          <details v-if="m.traceAll && m.traceAll.length" class="qa-dev">
-            <summary>开发者视图 · 完整状态轨迹（{{ m.traceAll.length }} 步）</summary>
-            <div v-for="(t, j) in m.traceAll" :key="j" class="qa-trace-line">{{ j + 1 }}. {{ t }}</div>
-            <div v-if="m.reasoning" class="qa-trace-line">原始 reasoning 字段：{{ m.reasoning }}</div>
-            <div v-if="m.mode === 'fallback'" class="qa-trace-line">本次由一次性 /qa 降级返回（SSE 不可用）。</div>
-          </details>
+          <!-- 依据知识：常驻独立区。每条留 data-evidence-index，S5 节点级溯源按条挂载 -->
+          <div v-if="m.knowledges && m.knowledges.length" class="qa-src">
+            <div class="qa-src-h">依据知识 <em>{{ m.knowledges.length }} 条</em></div>
+            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">
+              <span class="qa-src-no">{{ j + 1 }}</span>
+              <div class="qa-src-text">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from">来源：{{ sourceText(m.traceability[j]) }}</div></div>
+            </div>
+          </div>
+          <div v-else-if="m.stages && m.text && m.shortCircuit" class="qa-src-empty">本问为意图短路，未检索知识图谱</div>
         </div>
       </div>
     </div>
@@ -132,7 +136,7 @@ const userLevel = ref('doctor')
 const STAGES = ['意图识别', '知识检索', '答案生成', '推理组织', '审核闭环']
 const newStages = () => STAGES.map((label, i) => ({
   stage: i + 1, label, state: 'pending', elapsed: null,
-  summary: '', detail: {}, trace: [], attempt: 0
+  summary: '', detail: {}, attempt: 0
 }))
 
 const messages = ref([
@@ -152,13 +156,26 @@ const planText = (p) => {
   if (p.rerank_threshold != null) parts.push('rerank 阈值 ' + p.rerank_threshold)
   return parts.length ? parts.join(' · ') : '—'
 }
+// ② 卡片只讲检索状态，不再重复证据全文
+const retrievalMetaText = (p) => {
+  if (!p) return '—'
+  const parts = []
+  const mix = Object.entries(p.label_mix || {}).map(([k, v]) => k + ' ' + v).join(' / ')
+  if (mix) parts.push('候选构成 ' + mix)
+  if (p.n_kept != null) parts.push('保留 ' + p.n_kept + ' 条')
+  if (p.score_min != null && p.score_max != null) {
+    parts.push('得分 ' + Number(p.score_min).toFixed(2) + '–' + Number(p.score_max).toFixed(2))
+  }
+  if (p.threshold_relaxed) parts.push('rerank 阈值已安全放宽')
+  return parts.length ? parts.join(' · ') : '—'
+}
 const chainOf = (c) => ({
   evidence: Array.isArray(c && c.evidence) ? c.evidence : [],
   inference: (c && c.inference) || '',
   profile: (c && c.profile) || {}
 })
-const slotText = (s) => s.summary || (s.state === 'pending' ? '等待中'
-  : (s.state === 'skipped' ? '短路跳过' : '处理中…'))
+const slotText = (s) => s.summary || (s.state === 'running' ? '处理中…'
+  : (s.state === 'skipped' ? '短路跳过' : '等待中'))
 const checksOf = (r) => {
   if (!r || !r.checks) return []
   return Object.entries(r.checks).map(([key, ck]) => ({
@@ -174,8 +191,6 @@ const breakdownText = (bd) => Object.entries(bd || {}).map(([k, v]) => {
   else if (k.startsWith('pass:')) name = k.slice(5) + '（通过）'
   return name + ' ' + (v > 0 ? '+' : '') + Number(v).toFixed(2)
 }).join('　')
-
-// 审核文案：只说「有几项提示」，不再用「审核未通过」这种易被误解为答案被拦截的说法
 const auditText = (r) => {
   if (!r) return '—'
   const conf = r.confidence != null ? ' · confidence ' + pct(r.confidence) : ''
@@ -188,7 +203,6 @@ const auditText = (r) => {
   if (r.verdict === 'pass') return '检查通过' + conf
   return '已标注存疑' + conf
 }
-
 const stageSummary = (p) => {
   const d = p.detail || {}
   if (p.stage === 1) return d.intent_label ? d.intent_label + ' · ' + pct(d.confidence) : '识别问题类型'
@@ -201,19 +215,33 @@ const stageSummary = (p) => {
   return '处理中'
 }
 const doneCount = (m) => m.stages ? m.stages.filter(s => s.state === 'done' || s.state === 'skipped').length : 0
+// 执行到哪一步才出现哪一步；短路/回环仍占固定槽位，不新增卡片
+const visibleStages = (m) => m.stages ? m.stages.filter(s => s.state !== 'pending') : []
+const totalElapsed = (m) => {
+  if (!m.stages) return null
+  const vals = m.stages.filter(s => s.elapsed != null).map(s => s.elapsed)
+  return vals.length ? vals.reduce((a, b) => a + b, 0) : null
+}
+const onProcessToggle = (m, e) => { m.processOpen = e.target.open }
+// S5 溯源：traceability 为空时整块不渲染，一旦后端填充即按条显示来源
+const sourceText = (t) => {
+  if (typeof t === 'string') return t
+  return [t.node_id || t.node, t.doc || t.source,
+          t.score != null ? '得分 ' + Number(t.score).toFixed(3) : ''].filter(Boolean).join(' · ')
+}
 
 const applyFinal = (msg, data) => {
   msg.text = data.answer || '（无返回内容）'
   msg.knowledges = data.knowledges || []
-  msg.reasoning = data.reasoning || null
-  msg.review = data.review || null
-  msg.confidence = data.confidence ?? null
+  msg.shortCircuit = !!data.short_circuit
+  msg.traceability = data.traceability || null
   msg.stages.forEach(s => {
     if (s.state === 'pending' || s.state === 'running') s.state = 'done'
     if (!s.summary) s.summary = '已完成'
   })
   const last = msg.stages[4]
   if (last) last.detail = Object.assign({}, last.detail, { review: data.review || null, confidence: data.confidence ?? null })
+  msg.processOpen = false   // 完成后收起，用户仍可手动展开
 }
 
 const scrollBottom = async () => {
@@ -239,8 +267,7 @@ const askFallback = async (q, idx) => {
   s1.summary = stageSummary({ stage: 1, detail: s1.detail })
   const s2 = msg.stages[1]
   s2.detail = Object.assign({}, s2.detail, {
-    retrieval_meta: data.retrieval_meta, n_knowledges: (data.knowledges || []).length,
-    knowledges: data.knowledges || []
+    retrieval_meta: data.retrieval_meta, n_knowledges: (data.knowledges || []).length
   })
   s2.summary = stageSummary({ stage: 2, detail: s2.detail })
   const s3 = msg.stages[2]
@@ -265,8 +292,9 @@ const ask = async () => {
   if (!q || loading.value) return
   messages.value.push({ role: 'user', text: q })
   messages.value.push({
-    role: 'assistant', text: '', stages: newStages(), traceAll: [],
-    knowledges: [], reasoning: null, review: null, error: null, mode: 'stream'
+    role: 'assistant', text: '', stages: newStages(), processOpen: true,
+    knowledges: [], shortCircuit: false, traceability: null,
+    review: null, error: null, mode: 'stream'
   })
   const idx = messages.value.length - 1
   question.value = ''
@@ -290,14 +318,12 @@ const ask = async () => {
       slot.state = p.kind === 'skipped' ? 'skipped' : 'done'
       slot.elapsed = p.elapsed ?? null
       slot.detail = p.detail || {}
-      slot.trace = p.trace || []
       slot.summary = p.kind === 'skipped' ? '短路跳过'
         : (p.kind === 'retry' ? '第 ' + p.attempt + ' 次否决回环（已重检索 / 重生成 / 重审核）' : stageSummary(p))
       if (p.kind === 'retry') {
         slot.attempt = p.attempt
         msg.stages.forEach(s => { if (s.stage >= 2 && s.stage <= 4) s.attempt = p.attempt })
       }
-      if (slot.trace.length) msg.traceAll.push(...slot.trace)
       const next = msg.stages[p.stage]
       if (next && next.state === 'pending' && p.kind !== 'retry') next.state = 'running'
       return
@@ -421,53 +447,47 @@ const ask = async () => {
   background: #fff7ed; color: #9a3412;
 }
 
-/* 处理过程：中性单色系，5 个固定槽位，默认只有小标题 */
-.qa-process { margin-bottom: 10px; font-size: 12.5px; }
-.qa-process > summary { cursor: pointer; user-select: none; list-style: none; color: #64748b; margin-bottom: 7px; }
+/* 思考过程：弱化为文字层，无白底卡片，完成后收起 */
+.qa-process { margin-bottom: 10px; font-size: 12px; }
+.qa-process > summary { cursor: pointer; user-select: none; list-style: none; color: #8a94a6; margin-bottom: 6px; }
 .qa-process > summary::-webkit-details-marker { display: none; }
 .qa-process > summary::before { content: '▸'; display: inline-block; margin-right: 6px; }
 .qa-process[open] > summary::before { content: '▾'; }
-.qa-process-h { font-weight: 600; }
-.qa-process-sub { margin-left: 8px; font-weight: 400; opacity: .8; }
-.qa-stages { display: flex; flex-direction: column; gap: 5px; }
-.qa-stage {
-  background: #fff; border: 1px solid #e5e9f0; border-radius: 8px;
-  font-size: 12.5px; overflow: hidden;
-}
-.qa-stage.is-running { border-color: #c7d7f5; }
-.qa-stage.is-skipped { opacity: .55; }
+.qa-process-h { font-weight: 500; }
+.qa-process-sub { margin-left: 8px; font-weight: 400; opacity: .85; }
+.qa-stages { display: flex; flex-direction: column; }
+.qa-stage { border-bottom: 1px solid #f0f2f6; font-size: 12px; }
+.qa-stage:last-child { border-bottom: none; }
+.qa-stage.is-skipped { opacity: .5; }
 .qa-stage-details > summary {
-  display: flex; align-items: center; gap: 9px; cursor: pointer; user-select: none;
-  list-style: none; padding: 7px 11px; min-height: 32px; color: #475569;
+  display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  list-style: none; padding: 4px 2px; min-height: 26px; color: #a8b2c0;
 }
 .qa-stage-details > summary::-webkit-details-marker { display: none; }
-.qa-stage-details[open] > summary { border-bottom: 1px solid #eef1f6; }
+.qa-stage-details[open] > summary { color: #8a94a6; }
 .qa-stage-no {
-  flex-shrink: 0; width: 18px; height: 18px; line-height: 18px; text-align: center;
-  border-radius: 5px; background: #f1f5f9; color: #64748b; font-size: 11px;
+  flex-shrink: 0; width: 16px; height: 16px; line-height: 16px; text-align: center;
+  border-radius: 4px; background: #f1f5f9; color: #a8b2c0; font-size: 11px;
 }
-.qa-stage-label { flex-shrink: 0; font-weight: 600; color: #334155; }
+.qa-stage-label { flex-shrink: 0; font-weight: 400; color: #8a94a6; font-size: 12px; }
 .qa-stage-sum {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: #64748b; font-size: 12px;
+  color: #a8b2c0; font-size: 11.5px;
 }
 .qa-stage-retry { flex-shrink: 0; font-size: 11px; color: #b45309; }
-.qa-stage-time { flex-shrink: 0; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
-.qa-stage-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: #dbe2ea; }
+.qa-stage-time { flex-shrink: 0; font-size: 11px; color: #b4bdc9; font-variant-numeric: tabular-nums; }
+.qa-stage-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: #e2e8f0; }
 .qa-stage.is-running .qa-stage-dot { background: #1e40af; animation: qaPulse 1.2s ease-in-out infinite; }
-.qa-stage.is-done .qa-stage-dot { background: #1e40af; }
-.qa-stage.is-done .qa-stage-no { background: #eef2ff; color: #1e40af; }
-.qa-stage-body { padding: 10px 13px; background: #f8fafc; line-height: 1.7; }
-.qa-line { color: #475569; margin-bottom: 4px; word-break: break-word; }
-.qa-line b { color: #334155; font-weight: 600; margin-right: 4px; }
-.qa-meta { font-size: 11.5px; color: #94a3b8; }
-.qa-evidence {
-  padding: 6px 10px; margin: 5px 0; border-left: 2px solid #cbd5e1;
-  background: #fff; border-radius: 0 6px 6px 0; color: #475569;
-  white-space: pre-wrap; word-break: break-word;
+.qa-stage.is-done .qa-stage-dot { background: #c7d7f5; }
+.qa-stage-body {
+  padding: 8px 12px; margin: 2px 0 5px; border-radius: 6px;
+  background: #fafbfc; line-height: 1.7; font-size: 12px;
 }
-.qa-check { color: #475569; margin-bottom: 4px; }
-.qa-check b { color: #334155; font-weight: 600; }
+.qa-line { color: #64748b; margin-bottom: 4px; word-break: break-word; }
+.qa-line b { color: #475569; font-weight: 600; margin-right: 4px; }
+.qa-meta { font-size: 11.5px; color: #a8b2c0; }
+.qa-check { color: #64748b; margin-bottom: 4px; }
+.qa-check b { color: #475569; font-weight: 600; }
 .qa-check-st {
   display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center;
   border-radius: 50%; margin-right: 6px; font-size: 10px; background: #e2e8f0; color: #475569;
@@ -475,22 +495,25 @@ const ask = async () => {
 .qa-check-st.st-pass { background: #eef2ff; color: #1e40af; }
 .qa-check-st.st-warn { background: #fef3c7; color: #b45309; }
 .qa-check-st.st-fail { background: #fee2e2; color: #b91c1c; }
-.qa-caveat {
-  margin: 6px 0; padding: 7px 10px; border-radius: 6px;
-  background: #fff7ed; color: #9a3412;
-}
-.qa-stage-trace {
-  margin-top: 8px; padding-top: 7px; border-top: 1px dashed #dde3ec;
-}
-.qa-trace-line { font-size: 11.5px; color: #94a3b8; line-height: 1.65; word-break: break-word; }
+.qa-caveat { margin: 6px 0; padding: 7px 10px; border-radius: 6px; background: #fff7ed; color: #9a3412; }
 
-/* 开发者视图：原始状态轨迹收在二级折叠里，默认不打扰 */
-.qa-dev { margin-top: 9px; font-size: 12px; color: #94a3b8; }
-.qa-dev > summary { cursor: pointer; user-select: none; list-style: none; }
-.qa-dev > summary::-webkit-details-marker { display: none; }
-.qa-dev > summary::before { content: '▸'; display: inline-block; margin-right: 6px; }
-.qa-dev[open] > summary::before { content: '▾'; }
-.qa-dev > .qa-trace-line { padding: 3px 0 3px 12px; white-space: pre-wrap; }
+/* 依据知识：常驻主内容，弱于正文、强于思考过程 */
+.qa-src {
+  margin-top: 10px; padding: 12px 16px; border-radius: 10px;
+  background: #fff; border: 1px solid #e9edf3;
+  box-shadow: 0 2px 12px rgba(30, 64, 175, 0.04);
+}
+.qa-src-h { font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 8px; }
+.qa-src-h em { font-style: normal; font-weight: 400; font-size: 12px; color: #94a3b8; margin-left: 6px; }
+.qa-src-item { display: flex; gap: 9px; padding: 7px 0; border-top: 1px solid #f1f4f8; }
+.qa-src-item:first-of-type { border-top: none; }
+.qa-src-no { flex-shrink: 0; font-size: 12px; line-height: 1.7; color: #94a3b8; }
+.qa-src-text {
+  flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.7; color: #475569;
+  white-space: pre-wrap; word-break: break-word;
+}
+.qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #1e40af; }
+.qa-src-empty { margin-top: 10px; font-size: 12px; color: #94a3b8; }
 
 .qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: #f7f8fa; }
 .qa-input-pill {
