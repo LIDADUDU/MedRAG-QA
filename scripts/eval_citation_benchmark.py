@@ -470,7 +470,17 @@ def main():
     ap.add_argument("--report", action="store_true", help="生成 markdown 报告")
     ap.add_argument("--limit", type=int, default=None, help="--run 只跑前 N 题（调试）")
     ap.add_argument("--host", default=None, help="/qa 地址（默认 http://127.0.0.1:8000/qa）")
+    ap.add_argument("--gold", default=None,
+                    help="金标准文件名（默认 golden_citation_qa.jsonl；净化集传 golden_citation_qa_clean.jsonl）")
+    ap.add_argument("--results", default=None,
+                    help="结果文件名（默认 citation_bench_results.jsonl；净化集传 citation_bench_results_clean.jsonl）")
     args = ap.parse_args()
+
+    global GOLD_PATH, RESULTS_PATH
+    if args.gold:
+        GOLD_PATH = os.path.join(EVAL_DIR, args.gold)
+    if args.results:
+        RESULTS_PATH = os.path.join(EVAL_DIR, args.results)
 
     if args.build_gold is not None:
         os.makedirs(EVAL_DIR, exist_ok=True)

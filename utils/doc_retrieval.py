@@ -58,9 +58,12 @@ DEFAULTS: Dict[str, Any] = {
     "index_path": "data/docs_gl/doc_faiss.index",
     "ids_path": "data/docs_gl/chunk_ids.npy",
     "chunks_path": "data/docs_gl/chunks.jsonl",
-    "doc_candidate_k": 20,
-    "doc_quota_max": 2,
+    # S6b：候选深度 20→30 / Doc 配额 2→3（缓解融合层丢失；评测验证后定稿）
+    "doc_candidate_k": 30,
+    "doc_quota_max": 3,
     "doc_min_score": 0.20,
+    # S6b 章节词面加成：query↔section 二元词组重叠 × 权重，上限 2×权重
+    "section_boost_weight": 0.05,
     # S6a 查询改写：关闭时 retrieve 与 S5 行为逐字一致（消融基线保护）
     "rewrite_enabled": False,
     "rewrite_max_variants": 3,
@@ -131,9 +134,11 @@ def effective_settings() -> Dict[str, Any]:
         cfg["doc_quota_max"] = max(0, int(cfg["doc_quota_max"]))
         cfg["doc_min_score"] = float(cfg["doc_min_score"])
         cfg["rewrite_max_variants"] = max(1, int(cfg["rewrite_max_variants"]))
+        cfg["section_boost_weight"] = max(0.0, float(cfg["section_boost_weight"]))
     except (TypeError, ValueError):
         cfg.update({k: DEFAULTS[k] for k in ("doc_candidate_k", "doc_quota_max",
-                                             "doc_min_score", "rewrite_max_variants")})
+                                             "doc_min_score", "rewrite_max_variants",
+                                             "section_boost_weight")})
     cfg["enabled"] = bool(cfg.get("enabled"))
     cfg["rewrite_enabled"] = bool(cfg.get("rewrite_enabled"))
     cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
@@ -169,6 +174,23 @@ def _llm_rewrite(question: str, cfg: Dict[str, Any]) -> Optional[str]:
     queries = json.loads(m.group(0)).get("queries") or []
     queries = [str(x).strip() for x in queries if str(x).strip()]
     return " ".join(queries[:2]) if queries else None
+
+
+def _section_bonus(query: str, section: Optional[str], weight: float) -> float:
+    """S6b 章节词面加成：query↔section 去停用字一元字重叠 × weight，上限 2×weight。
+
+    零配置纯词面——无需维护章节映射表；对干净标题（如「药物治疗推荐」）
+    效果好，对噪音标题（DOI 碎片等）自然趋零。weight=0 时关闭。
+    """
+    if not section or weight <= 0:
+        return 0.0
+    STOP = set("的了在是和与及或有对为将从到被把让给以按照通过其中并不也都而但")
+    q = {c for c in re.sub(r"[\s\W]+", "", query or "") if c not in STOP}
+    s = {c for c in re.sub(r"[\s\W]+", "", section or "") if c not in STOP}
+    if len(q) < 2 or len(s) < 2:
+        return 0.0
+    overlap = len(q & s) / min(len(q), len(s))
+    return min(overlap * weight, 2.0 * weight)
 
 
 def expand_queries(question: str, cfg: Dict[str, Any]) -> List[str]:
@@ -321,12 +343,16 @@ class DocRetriever:
             scored = reranker.rerank(query_text, cand_texts, len(cand_texts))
             items = []
             by_text = {t: cid for t, cid in zip(cand_texts, cand_ids)}
+            sec_w = cfg.get("section_boost_weight", 0.0)
             for text, logit in scored:
                 s = max(-30.0, min(30.0, float(logit)))
                 rec = self._chunks.get(by_text.get(text, ""), {})
+                base_score = 1.0 / (1.0 + math.exp(-s))
+                # S6b：章节词面加成（query↔section 二元词组重叠）
+                bonus = _section_bonus(query_text, rec.get("section"), sec_w)
                 items.append({
                     "text": text,
-                    "score": 1.0 / (1.0 + math.exp(-s)),
+                    "score": min(1.0, base_score + bonus),
                     "chunk_id": by_text.get(text, ""),
                     "source": rec.get("source", "knowledge.json"),
                     # S5b：原文坐标随段落透传；S5a 段落库无这些字段时为 None
