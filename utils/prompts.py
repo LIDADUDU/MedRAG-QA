@@ -55,9 +55,13 @@ def build_system_prompt(user_level: str = "doctor", profile: Any = None,
     if isinstance(profile, dict):
         bias = profile.get("bias")
         skeleton = profile.get("answer_skeleton")
+        risk_level = profile.get("risk_level", "low")
+        disclaimer = bool(profile.get("disclaimer", False))
     else:
         bias = getattr(profile, "bias", None)
         skeleton = getattr(profile, "answer_skeleton", None)
+        risk_level = getattr(profile, "risk_level", "low")
+        disclaimer = bool(getattr(profile, "disclaimer", False))
 
     if bias:
         system_content += (
@@ -70,4 +74,8 @@ def build_system_prompt(user_level: str = "doctor", profile: Any = None,
         "level": level,
         "skeleton": skeleton or "按依据组织",
         "bias_applied": bool(bias),
+        # S2.5：仅落盘供 S3 ComposerAgent / S4 ReviewAgent 消费，
+        # 不注入 system_content，保持 P1/S1/S2 的回答文本逐字可比。
+        "risk_level": risk_level,
+        "disclaimer": disclaimer,
     }

@@ -13,16 +13,15 @@ from .Embedding import LoadModel, encode_text
 from .Neo4jEntityFetcher import Neo4jEntityFetcher
 # S2：双受众模板与 Prompt 合成抽到独立工具模块（文本与 P1/S1 逐字一致）
 from .prompts import SYSTEM_PROMPTS as _PROMPTS, build_system_prompt
+# S2.5：focus → FAISS 候选深度与上限迁入 config/intent_routing.yaml
+from .routing_config import get_settings
 
 
 class MedicalKnowledgeFetcher:
     # 保留类属性，兼容外部对 MedicalKnowledgeFetcher.SYSTEM_PROMPTS 的引用
     SYSTEM_PROMPTS = _PROMPTS
 
-    # S2：focus → FAISS 候选深度。relation 类需要更多候选供图扩展与 rerank，
-    # entity 类（定义 / 概念）只需少量高相关实体节点。
-    FOCUS_CANDIDATE_K = {"entity": 20, "knowledge": 30, "relation": 40, "none": 0}
-    MAX_CANDIDATE_K = 60
+    # S2.5：候选深度不再硬编码，改由 retrieve() 从配置读取（支持不重启热更新）。
 
     def __init__(self, config_path='config/config.yaml', faiss_index_path=None, metadata_path=None):
         # 加载配置文件
@@ -188,11 +187,15 @@ class MedicalKnowledgeFetcher:
         top_k = max(1, min(int(self._plan_value(plan, 'top_k', 3) or 3), 30))
         expand_graph = bool(self._plan_value(plan, 'expand_graph', True))
         threshold = self._plan_value(plan, 'rerank_threshold', None)
-        candidate_k = min(int(self.FOCUS_CANDIDATE_K.get(focus, 30)), self.MAX_CANDIDATE_K)
+        cfg = get_settings()
+        focus_k = cfg['focus_candidate_k']
+        candidate_k = min(int(focus_k.get(focus, focus_k.get('knowledge', 30))),
+                          int(cfg['max_candidate_k']))
         candidate_k = max(top_k, candidate_k)
 
         meta = {
             'focus': focus, 'top_k': top_k, 'candidate_k': candidate_k,
+            'routing_config_version': cfg.get('version'),
             'expand_graph': expand_graph, 'rerank_threshold': threshold,
             'n_candidates': 0, 'label_mix': {}, 'n_passages': 0,
             'n_kept': 0, 'threshold_relaxed': False,

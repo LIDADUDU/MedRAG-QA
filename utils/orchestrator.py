@@ -1,4 +1,4 @@
-"""轻量自研编排层（S1 建立，S2 接入检索与生成执行器）。
+"""轻量自研编排层（S1 建立，S2 接入检索与生成执行器，S2.5 配置化）。
 
 评审稿 §3④：metagpt Team 面向线性 SOP 与消息广播，而本系统需要条件路由
 （意图分流）、并行（KG + 文档双路）、回环（审核否决后重检索）。因此 Agent
@@ -6,7 +6,7 @@
 流程稳定后再评估是否包装。
 
 阶段接入状态：
-    ① intent_agent      S1 已接入（唯一决策点）
+    ① intent_agent      S1 已接入（唯一决策点）；S2.5 起读 config/intent_routing.yaml
     ② retrieval_agent   S2 已接入：见 utils/retrieval.py，按 plan 调 retrieve()
     ③ generation_agent  S2 已接入：生成执行器（工具层 compose 的薄封装）
     ④ ComposerAgent     S3 待接入：结构化 CoT（证据 → 推论 → 结论）
@@ -14,17 +14,19 @@
     Doc-RAG 双路       S5 待接入：外源文档 + 节点级溯源
 
 S2 起 answer_question() 不再是线上入口，/qa 统一走 run_qa(state, fetcher)。
+S2.5：分类体系 / 检索策略 / 回复偏向 / 阈值 / 拒答文案统一由
+utils/routing_config.py 单点读取配置，Agent 只消费 QAState。
 """
 import time
 
 from .qa_state import QAState
 from .intent import (
-    OUT_OF_SCOPE_REPLY,
     classify_intent,
     get_route,
     should_short_circuit,
 )
 from .retrieval import retrieval_agent
+from .routing_config import get_fixed_reply, get_settings
 
 
 def intent_agent(state: QAState) -> QAState:
@@ -49,7 +51,7 @@ def intent_agent(state: QAState) -> QAState:
 
     if should_short_circuit(result):
         state.short_circuit = True
-        state.final = OUT_OF_SCOPE_REPLY
+        state.final = get_fixed_reply(get_settings()["short_circuit_intent"])
         state.step("② 路由：非医学 / 超范围短路，不调用知识检索与大模型。")
     else:
         state.step(

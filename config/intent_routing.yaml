@@ -1,0 +1,205 @@
+# MediGraphRAG 意图路由单一配置源（S2.5，2026-11-15）
+# 本文件不含任何凭据，仅含路由参数；.gitignore 已显式白名单允许跟踪。
+# 加一类意图（例如 KUAKE-QIC 的「就医建议」）：在 intents 里加一项，
+# 需要规则命中时同步在 rules 里加一组关键词；Python 代码零改动。
+# 注意：bias 文本与 P1/S1/S2 逐字一致，用于保持消融实验可比，请勿润色。
+version: 1
+
+settings:
+  intent_model: "qwen2.5"
+  ollama_url: "http://127.0.0.1:11434/api/generate"
+  llm_timeout: 25
+  short_circuit_min_confidence: 0.70
+  llm_min_confidence: 0.50
+  fallback_intent: "general"
+  short_circuit_intent: "out_of_scope"
+  # S2 起由 FOCUS_CANDIDATE_K 硬编码迁入此处，generate.py 每次检索读取
+  focus_candidate_k:
+    entity: 20
+    knowledge: 30
+    relation: 40
+    none: 0
+  max_candidate_k: 60
+
+intents:
+  - name: "definition"
+    label: "定义/概念"
+    focus: "entity"
+    top_k: 3
+    note: "实体节点 + 类型 + 描述"
+    reply_style: "定义 → 要点"
+    bias: "先给出明确定义，再分点列出核心要点；不要展开机制或治疗方案。"
+    risk_level: "low"
+    disclaimer: false
+    llm_visible: true
+    llm_description: "定义/概念"
+
+  - name: "etiology"
+    label: "病因/机制"
+    focus: "relation"
+    top_k: 4
+    note: "关系扩展 cause / risk"
+    reply_style: "机制链 + 证据等级"
+    bias: "按因果链条组织（诱因 → 机制 → 结果），区分已明确因素与可能因素，不把相关性说成因果。"
+    risk_level: "low"
+    disclaimer: false
+    llm_visible: true
+    llm_description: "病因/发病机制"
+
+  - name: "symptom"
+    label: "症状/表现"
+    focus: "knowledge"
+    top_k: 4
+    note: "实体 → 相关知识点"
+    reply_style: "列表 + 鉴别提醒"
+    bias: "以条目列出主要表现，并提醒症状不特异、需结合检查由医生判断。"
+    risk_level: "medium"
+    disclaimer: false
+    llm_visible: true
+    llm_description: "症状/临床表现"
+
+  - name: "diagnosis"
+    label: "诊断/检查"
+    focus: "knowledge"
+    top_k: 4
+    note: "知识点优先"
+    reply_style: "适应证 + 局限"
+    bias: "说明各检查的适用情形与局限，强调结果需由医生结合临床解读。"
+    risk_level: "medium"
+    disclaimer: false
+    llm_visible: true
+    llm_description: "诊断/检查"
+
+  - name: "treatment"
+    label: "治疗/用药"
+    focus: "relation"
+    top_k: 5
+    rerank_threshold: 0.5
+    note: "关系扩展 drug / therapy；阈值 S2 启用"
+    reply_style: "方案 + 禁忌 + 遵医嘱"
+    bias: "按治疗类别组织，必须同时提示禁忌与注意事项，并强调具体用药需遵医嘱、不可自行调整。"
+    risk_level: "high"
+    disclaimer: true
+    llm_visible: true
+    llm_description: "治疗/用药"
+
+  - name: "prognosis"
+    label: "预后/并发症"
+    focus: "relation"
+    top_k: 4
+    note: "关系扩展"
+    reply_style: "时间线 + 不确定性"
+    bias: "按时间线或分层说明，明确个体差异与不确定性，避免给出绝对化的生存预测。"
+    risk_level: "medium"
+    disclaimer: true
+    llm_visible: true
+    llm_description: "预后/并发症"
+
+  - name: "contraindication"
+    label: "禁忌/相互作用"
+    focus: "relation"
+    top_k: 5
+    rerank_threshold: 0.5
+    note: "关系扩展，高风险标志"
+    reply_style: "强制免责 + 建议就医"
+    bias: "这是高风险问题：明确列出禁忌或相互作用，结尾必须强调仅供参考、用药前务必咨询医生或药师。"
+    risk_level: "high"
+    disclaimer: true
+    llm_visible: true
+    llm_description: "禁忌/相互作用/不良反应"
+
+  - name: "education"
+    label: "健康科普"
+    focus: "knowledge"
+    top_k: 3
+    note: "知识点 + 通俗改写"
+    reply_style: "通俗 + 生活建议"
+    bias: "用通俗语言给出可操作的日常建议，区分一般人群与特殊人群，不作诊断。"
+    risk_level: "low"
+    disclaimer: false
+    llm_visible: true
+    llm_description: "健康科普/预防/日常保健"
+
+  - name: "out_of_scope"
+    label: "非医学/超范围"
+    focus: "none"
+    top_k: 0
+    expand_graph: false
+    note: "短路，不检索"
+    reply_style: "固定应答 / 明确拒答"
+    bias: ""
+    risk_level: "none"
+    disclaimer: false
+    short_circuit: true
+    llm_visible: true
+    llm_description: "非医学问题（闲聊、问候、询问系统功能、写作/代码/天气/翻译等）"
+
+  # 降级专用，不属于 9 类意图体系：分类链路异常时走默认检索路径，绝不短路
+  - name: "general"
+    label: "通用医学咨询（降级）"
+    focus: "entity"
+    top_k: 3
+    note: "默认路径"
+    reply_style: "按依据组织"
+    bias: "依据所提供知识分点作答，若依据不足请明确说明无法回答。"
+    risk_level: "low"
+    disclaimer: true
+    llm_visible: false
+
+# 规则层：按优先级排列（高风险类在前），命中即定，不调用 LLM
+rules:
+  - intent: "contraindication"
+    keywords: [禁忌, 相互作用, 不能吃, 不能同时, 慎用, 副作用, 不良反应, 配伍, 过敏, 孕妇能吃, 哺乳, 有没有害]
+  - intent: "treatment"
+    keywords: [怎么治, 如何治, 治疗, 用药, 吃什么药, 服用, 剂量, 疗法, 手术, 能治好吗, 根治, 该吃什么]
+  - intent: "diagnosis"
+    keywords: [诊断, 检查, 化验, 指标, 确诊, 筛查, 影像, b超, ct, 拍片, 怎么查, 诊断标准]
+  - intent: "prognosis"
+    keywords: [预后, 并发症, 能活多久, 复发, 恶化, 后遗症, 死亡率, 生存期, 会发展成]
+  - intent: "etiology"
+    keywords: [病因, 原因, 为什么, 怎么引起, 机制, 发病, 危险因素, 诱因, 是怎么得, 怎么导致]
+  - intent: "symptom"
+    keywords: [症状, 临床表现, 有哪些表现, 征兆, 早期信号, 身体会]
+  - intent: "definition"
+    keywords: [是什么, 什么是, 定义, 概念, 什么叫, 是什么意思, 指的是]
+  - intent: "education"
+    keywords: [预防, 怎么预防, 保养, 注意什么, 饮食, 运动, 日常, 保健, 生活习惯, 怎么调理]
+
+filters:
+  medical_hint_regex: '病|药|症|治疗|检查|诊断|健康|医|癌|炎|糖|血压|手术|剂|疫苗|感染|孕|禁忌'
+  out_of_scope_regexes:
+    - '^(你好|您好|hi|hello|嗨|哈喽|早上好|下午好|晚上好|谢谢|多谢|感谢|再见|拜拜|在吗|在不在)$'
+    - '^(你是谁|你叫什么|你叫什么名字|你是做什么的|你能做什么|你会什么|你有什么功能|你的功能是什么|帮助|help|怎么用|如何使用|介绍下你自己|介绍一下你自己)$'
+    - '(介绍|说一说|说说|讲讲|介绍下).{0,8}(你的|自己|功能|能做什么|能力|用途)'
+    - '(讲个?笑话|写首诗|写一首诗|写代码|帮我翻译|今天天气|天气怎么样|股票|讲个故事|唱首歌|算一下)'
+
+llm:
+  # {classes} 由 intents 中 llm_visible=true 的项自动生成；
+  # {n_medical} = 可见类别数 - 短路类别数；{q} 在 intent.py 里替换。
+  prompt_template: |-
+    你是医学知识问答系统的意图分类器。把用户问题归入且仅归入以下类别之一：
+    {classes}
+
+    规则：只有与疾病、症状、药物、检查、治疗、健康相关的问题才归入前 {n_medical} 类；
+    拿不准时归入最接近的前 {n_medical} 类，不要轻易判 out_of_scope。
+
+    只输出一个 JSON 对象，不要解释、不要 Markdown：
+    {"intent": "英文类别", "confidence": 0.0, "reason": "不超过20字的依据"}
+
+    示例：
+    问题：高血压是什么 → {"intent":"definition","confidence":0.95,"reason":"询问定义"}
+    问题：这个药孕妇能吃吗 → {"intent":"contraindication","confidence":0.92,"reason":"禁忌人群"}
+    问题：介绍一下你的功能 → {"intent":"out_of_scope","confidence":0.97,"reason":"系统自指"}
+
+    用户问题：{q}
+    JSON：
+
+fixed_replies:
+  out_of_scope: "我是医学知识问答助手，专注于依据医学知识图谱回答疾病定义、病因机制、症状表现、诊断检查、治疗用药、预后并发症、禁忌相互作用与健康科普等问题。\n\n您这次的问题不属于医学知识范围，因此我没有进行检索，也不会据此作答。请提出具体的医学问题，例如「糖尿病的典型症状有哪些」或「某药物有哪些禁忌」。\n\n（本回答由 S1 意图中枢直接给出，未调用知识检索与大模型。）"
+
+# S6 离线评测层预留，线上不消费。KUAKE-QIC 语义映射待 dev 集校准后再填。
+qic_mapping:
+  enabled: false
+  source: "CBLUE / KUAKE-QIC (11 类)"
+  note: "仅用于 S6 离线评测；注意 QIC「病情诊断」更接近本系统 etiology，勿直接同名映射。"
+  aliases: {}

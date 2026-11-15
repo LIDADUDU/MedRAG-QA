@@ -49,8 +49,10 @@ class RetrievalPlan:
 
 @dataclass
 class PromptProfile:
-    answer_skeleton: str              # 回答骨架（回复偏向）
+    answer_skeleton: str              # 回答骨架（配置里的 reply_style）
     bias: str                         # 注入 system prompt 的偏向指令
+    risk_level: str = "low"           # S2.5 配置化：low / medium / high / none
+    disclaimer: bool = False          # S2.5 配置化：S3/S4 消费，暂不注入 prompt
 
 
 @dataclass

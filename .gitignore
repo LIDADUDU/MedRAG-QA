@@ -50,3 +50,5 @@ config/*.json
 config/*.ini
 config/*.env
 !config/*.example.yaml
+# S2.5：意图路由配置不含任何凭据，允许跟踪（其余 config/*.yaml 仍全部排除）
+!config/intent_routing.yaml
