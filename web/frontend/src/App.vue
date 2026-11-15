@@ -401,7 +401,6 @@ const clearGraph = () => {
 const exploreGraph = () => {
   const kw = graphKeyword.value.trim();
   if (!kw) return;
-  hasSearched.value = true;
   searchGraphByKeyword(kw);
 };
 
