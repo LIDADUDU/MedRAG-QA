@@ -93,14 +93,11 @@
           <div v-else-if="m.role === 'assistant' && m.stages && !m.error" class="qa-text qa-thinking">正在处理…</div>
           <div v-if="m.error" class="qa-error">{{ m.error }}</div>
 
-          <!-- 依据知识：常驻独立区。每条留 data-evidence-index，S5 节点级溯源按条挂载 -->
-          <div v-if="m.knowledges && m.knowledges.length" class="qa-src">
-            <div class="qa-src-h">依据知识 <em>{{ m.knowledges.length }} 条</em></div>
-            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">
-              <span class="qa-src-no">{{ j + 1 }}</span>
-              <div class="qa-src-text">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from">来源：{{ sourceText(m.traceability[j]) }}</div></div>
-            </div>
-          </div>
+          <!-- 依据知识：沿用 S4 旧版 details 折叠样式；每条留 data-evidence-index，S5 按条挂载溯源 -->
+          <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
+            <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
+            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from">来源：{{ sourceText(m.traceability[j]) }}</div></div>
+          </details>
           <div v-else-if="m.stages && m.text && m.shortCircuit" class="qa-src-empty">本问为意图短路，未检索知识图谱</div>
         </div>
       </div>
@@ -497,22 +494,16 @@ const ask = async () => {
 .qa-check-st.st-fail { background: #fee2e2; color: #b91c1c; }
 .qa-caveat { margin: 6px 0; padding: 7px 10px; border-radius: 6px; background: #fff7ed; color: #9a3412; }
 
-/* 依据知识：常驻主内容，弱于正文、强于思考过程 */
-.qa-src {
-  margin-top: 10px; padding: 12px 16px; border-radius: 10px;
-  background: #fff; border: 1px solid #e9edf3;
-  box-shadow: 0 2px 12px rgba(30, 64, 175, 0.04);
+/* 依据知识：还原 S4 旧版折叠卡片；traceability 到位后按条追加来源行 */
+.qa-src { margin-top: 10px; font-size: 12.5px; }
+.qa-src summary { cursor: pointer; user-select: none; font-weight: 500; color: #1e40af; }
+.qa-src-item {
+  margin-top: 8px; padding: 11px 14px;
+  background: #f1f5f9; border-left: 3px solid #1e40af;
+  border-radius: 0 10px 10px 0; color: #475569;
+  line-height: 1.75; white-space: pre-wrap; word-break: break-word;
 }
-.qa-src-h { font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 8px; }
-.qa-src-h em { font-style: normal; font-weight: 400; font-size: 12px; color: #94a3b8; margin-left: 6px; }
-.qa-src-item { display: flex; gap: 9px; padding: 7px 0; border-top: 1px solid #f1f4f8; }
-.qa-src-item:first-of-type { border-top: none; }
-.qa-src-no { flex-shrink: 0; font-size: 12px; line-height: 1.7; color: #94a3b8; }
-.qa-src-text {
-  flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.7; color: #475569;
-  white-space: pre-wrap; word-break: break-word;
-}
-.qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #1e40af; }
+.qa-src-from { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: #1e40af; white-space: normal; }
 .qa-src-empty { margin-top: 10px; font-size: 12px; color: #94a3b8; }
 
 .qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: #f7f8fa; }
