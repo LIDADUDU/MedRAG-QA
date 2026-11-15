@@ -1,6 +1,6 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 from typing import List, Dict, Optional
 import json
@@ -9,6 +9,12 @@ import yaml
 import re
 import datetime
 import time
+import hashlib
+import hmac
+import subprocess
+import sys
+import uuid
+from urllib.parse import unquote
 from metagpt.logs import logger
 from metagpt.roles import Role  # 先加载 roles，规避 metagpt 循环导入（同 main.py，见复现记录错误22）
 from metagpt.team import Team
@@ -45,6 +51,11 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 _GL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'guidelines')
 if os.path.isdir(_GL_DIR):
     app.mount("/qa/guidelines", StaticFiles(directory=_GL_DIR), name="guidelines")
+
+# S7b：上传指南 PDF 的独立静态目录，与 QA 语料 data/guidelines/ 物理隔离。
+_LIB_PDF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'library', 'pdfs')
+if os.path.isdir(_LIB_PDF_DIR):
+    app.mount("/qa/library/pdfs", StaticFiles(directory=_LIB_PDF_DIR), name="library_pdfs")
 
 # 初始化知识获取器
 fetcher = MedicalKnowledgeFetcher()
@@ -531,6 +542,7 @@ def _lib_chunk_view(c):
         "pdf_page": c.get("pdf_page"), "pdf_page_end": c.get("pdf_page_end"),
         "section": c.get("section", ""), "text": c.get("text", ""),
         "n_chars": c.get("n_chars"),
+        "pdf_base": c.get("pdf_base", "/qa/guidelines/"),
     }
 
 
@@ -570,6 +582,128 @@ async def library_search(q: str = "", limit: int = 50):
             if len(items) >= limit:
                 break
     return {"ok": True, "q": q, "n": len(items), "items": items}
+
+
+# ---------------------------------------------------------------------------
+# S7b 二期：单文件上传 → 后台切块 → 独立库增量刷新 → 任务状态查询
+#   * raw binary body + 自定义 header（服务器未装 python-multipart，零新依赖）；
+#   * 令牌读 data/library/upload_token.txt（data/ 被 gitignore，凭据不入库）；
+#   * 全部计算交给独立子进程，uvicorn --reload 与长任务互不干扰；
+#   * 只写 data/library/：不碰 data/docs_gl/、不建 FAISS、不动 /qa 与 qa_log。
+# ---------------------------------------------------------------------------
+_LIB_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+_LIB_JOBS_DIR = os.path.join(_LIB_DIR, "jobs")
+_LIB_UPLOADS_DIR = os.path.join(_LIB_DIR, "uploads")
+_LIB_TOKEN_FILE = os.path.join(_LIB_DIR, "upload_token.txt")
+_LIB_MAX_BYTES = 80 * 1024 * 1024
+_LIB_JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _lib_token():
+    try:
+        with open(_LIB_TOKEN_FILE, "r", encoding="utf-8") as fp:
+            return fp.read().strip()
+    except OSError:
+        return ""
+
+
+def _lib_job_path(job_id):
+    if not _LIB_JOB_RE.match(job_id or ""):
+        return None
+    return os.path.join(_LIB_JOBS_DIR, job_id + ".json")
+
+
+def _lib_write_json(path, obj):
+    staging = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".staging")
+    with open(staging, "w", encoding="utf-8") as fp:
+        json.dump(obj, fp, ensure_ascii=False, indent=2)
+        fp.flush()
+        os.fsync(fp.fileno())
+    os.replace(staging, path)
+
+
+@app.post("/qa/library/upload")
+async def library_upload(request: Request):
+    """Body = raw PDF bytes. Headers: X-Library-Token / X-Library-Name / X-Library-Filename."""
+    token = _lib_token()
+    if not token:
+        return JSONResponse(status_code=503, content={
+            "ok": False, "error": "upload token not configured on server"})
+    if not hmac.compare_digest(request.headers.get("x-library-token", ""), token):
+        return JSONResponse(status_code=401, content={"ok": False, "error": "invalid upload token"})
+
+    name = unquote(request.headers.get("x-library-name", "")).strip()[:120]
+    raw_file = unquote(request.headers.get("x-library-filename", ""))
+    filename = re.sub(r"[\x00-\x1f]", "", os.path.basename(raw_file.replace("\\", "/")))
+    if filename and (len(filename) > 160 or not filename.lower().endswith(".pdf")):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "filename must be a .pdf"})
+    if not filename:
+        filename = "upload.pdf"
+
+    body = await request.body()
+    if not body:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "empty body"})
+    if len(body) > _LIB_MAX_BYTES:
+        return JSONResponse(status_code=413, content={"ok": False, "error": "file exceeds 80 MB"})
+    if body[:5] != b"%PDF-":
+        return JSONResponse(status_code=400, content={"ok": False, "error": "not a PDF (magic bytes mismatch)"})
+    sha = hashlib.sha256(body).hexdigest()
+
+    # sha256 幂等：同一 PDF 已在库中就直接返回，不建任务、不重复切块。
+    if _lib_load():
+        dup = next((d for d in _lib_cache["catalog"].get("docs", [])
+                    if d.get("sha256") == sha), None)
+        if dup is not None:
+            return {"ok": True, "duplicate": True, "status": "duplicate",
+                    "doc_id": dup.get("doc_id"), "sha256": sha,
+                    "message": "identical PDF already in library"}
+
+    os.makedirs(_LIB_JOBS_DIR, exist_ok=True)
+    os.makedirs(_LIB_UPLOADS_DIR, exist_ok=True)
+    job_id = uuid.uuid4().hex[:16]
+    tmp = os.path.join(_LIB_UPLOADS_DIR, job_id + ".pdf")
+    with open(tmp, "wb") as fp:
+        fp.write(body)
+        fp.flush()
+        os.fsync(fp.fileno())
+
+    job = {"job_id": job_id, "status": "queued", "stage": "queued",
+           "filename": filename, "guideline": name, "sha256": sha,
+           "bytes": len(body),
+           "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    _lib_write_json(_lib_job_path(job_id), job)
+
+    log_path = os.path.join(_LIB_JOBS_DIR, "." + job_id + ".log")
+    rel_tmp = os.path.relpath(tmp, _LIB_ROOT)
+    cmd = [sys.executable, "scripts/library_ingest.py",
+           "--job", job_id, "--file", rel_tmp, "--name", name]
+    try:
+        with open(log_path, "wb") as logfp:
+            subprocess.Popen(cmd, cwd=_LIB_ROOT, stdout=logfp,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        failed = dict(job, status="failed", stage="failed",
+                      error="spawn failed: %s" % e)
+        _lib_write_json(_lib_job_path(job_id), failed)
+        return JSONResponse(status_code=500, content={"ok": False, "error": "failed to start ingest job"})
+
+    return {"ok": True, "job_id": job_id, "status": "queued",
+            "sha256": sha, "filename": filename,
+            "poll": "/qa/library/jobs/" + job_id}
+
+
+@app.get("/qa/library/jobs/{job_id}")
+async def library_job(job_id: str):
+    p = _lib_job_path(job_id)
+    if not p or not os.path.isfile(p):
+        return JSONResponse(status_code=404, content={"ok": False, "error": "unknown job_id"})
+    try:
+        with open(p, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+    except Exception as e:  # noqa: BLE001 - job files are written by another process
+        return JSONResponse(status_code=500, content={"ok": False, "error": "job file unreadable: %s" % e})
+    data["ok"] = True
+    return data
 
 
 # 健康检查端点

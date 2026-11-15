@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 const docs = ref([])
 const totalChunks = ref(0)
@@ -33,7 +33,8 @@ const visibleChunks = computed(() => {
 
 const pdfUrl = (c) => {
   if (!c.pdf || !c.pdf_page) return ''
-  return '/qa/guidelines/' + encodeURIComponent(c.pdf) + '#page=' + c.pdf_page
+  const base = c.pdf_base || '/qa/guidelines/'
+  return base + encodeURIComponent(c.pdf) + '#page=' + c.pdf_page
 }
 
 const shortSection = (s) => {
@@ -104,10 +105,93 @@ function clearSearch() {
 
 function openDocPdf() {
   const d = selectedDoc.value
-  if (d && d.file) window.open('/qa/guidelines/' + encodeURIComponent(d.file), '_blank', 'noopener')
+  if (!d || !d.file) return
+  const base = d.pdf_base || '/qa/guidelines/'
+  window.open(base + encodeURIComponent(d.file), '_blank', 'noopener')
+}
+
+// ---- S7b：添加新指南（原始二进制上传 + 后台任务轮询） ----
+const uploadOpen = ref(false)
+const uploadFile = ref(null)
+const uploadName = ref('')
+const uploadToken = ref('')
+const uploadBusy = ref(false)
+const uploadMsg = ref('')
+const uploadJob = ref(null)
+let pollTimer = null
+
+try { uploadToken.value = sessionStorage.getItem('library_upload_token') || '' } catch (e) { /* noop */ }
+
+function onFileChange(e) {
+  uploadFile.value = e.target.files?.[0] || null
+  if (uploadFile.value && !uploadName.value) {
+    uploadName.value = uploadFile.value.name.replace(/\.pdf$/i, '')
+  }
+}
+
+async function submitUpload() {
+  if (!uploadFile.value) { uploadMsg.value = '请先选择 PDF 文件'; return }
+  if (!uploadToken.value) { uploadMsg.value = '请填写上传令牌'; return }
+  uploadBusy.value = true
+  uploadJob.value = null
+  uploadMsg.value = '正在上传…'
+  try { sessionStorage.setItem('library_upload_token', uploadToken.value) } catch (e) { /* noop */ }
+  try {
+    const r = await fetch('/qa/library/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Library-Token': uploadToken.value,
+        'X-Library-Name': encodeURIComponent(uploadName.value || uploadFile.value.name),
+        'X-Library-Filename': encodeURIComponent(uploadFile.value.name)
+      },
+      body: uploadFile.value
+    })
+    const data = await r.json()
+    if (!r.ok || !data.ok) throw new Error(data.error || ('HTTP ' + r.status))
+    if (data.duplicate) {
+      uploadMsg.value = '同一 PDF 已在文档库中（SHA256 幂等），未重复入库。'
+      uploadBusy.value = false
+      return
+    }
+    uploadMsg.value = '任务已提交：' + data.job_id
+    pollJob(data.job_id)
+  } catch (e) {
+    uploadMsg.value = '上传失败：' + e.message
+    uploadBusy.value = false
+  }
+}
+
+async function pollJob(id) {
+  clearTimeout(pollTimer)
+  try {
+    const data = await getJson('/qa/library/jobs/' + encodeURIComponent(id))
+    uploadJob.value = data
+    if (data.status === 'succeeded') {
+      uploadMsg.value = `入库成功：${data.guideline || data.doc_id} · ${data.n_chunks} 段 / ${data.n_pages} 页`
+      uploadBusy.value = false
+      await loadDocs()
+      return
+    }
+    if (data.status === 'duplicate') {
+      uploadMsg.value = '重复文件，未重复入库。'
+      uploadBusy.value = false
+      return
+    }
+    if (data.status === 'failed') {
+      uploadMsg.value = '入库失败：' + (data.error || '未知错误')
+      uploadBusy.value = false
+      return
+    }
+    uploadMsg.value = `任务 ${data.status} / ${data.stage}…`
+  } catch (e) {
+    uploadMsg.value = '任务状态查询失败：' + e.message
+  }
+  pollTimer = setTimeout(() => pollJob(id), 1200)
 }
 
 onMounted(loadDocs)
+onUnmounted(() => clearTimeout(pollTimer))
 </script>
 
 <template>
@@ -121,7 +205,20 @@ onMounted(loadDocs)
         <input v-model="searchQuery" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
         <button :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
         <button v-if="inSearch" class="gl-clear" @click="clearSearch">清除</button>
+        <button class="gl-add" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
       </div>
+    </div>
+
+    <div v-if="uploadOpen" class="gl-upload">
+      <div class="gl-upload-row">
+        <input type="file" accept="application/pdf,.pdf" @change="onFileChange" />
+        <input v-model="uploadName" class="gl-upload-name" placeholder="指南展示名（留空取文件名）" />
+        <input v-model="uploadToken" type="password" class="gl-upload-token" placeholder="上传令牌" autocomplete="off" />
+        <button :disabled="uploadBusy" @click="submitUpload">{{ uploadBusy ? '处理中…' : '上传并入库' }}</button>
+      </div>
+      <div v-if="uploadMsg" class="gl-upload-msg" :class="{ bad: uploadMsg.indexOf('失败') >= 0 }">{{ uploadMsg }}</div>
+      <div v-if="uploadJob" class="gl-upload-job">任务 {{ uploadJob.job_id }} · {{ uploadJob.status }} / {{ uploadJob.stage }}<span v-if="uploadJob.n_chunks"> · {{ uploadJob.n_chunks }} 段</span></div>
+      <div class="gl-upload-note">仅接收带文本层的 PDF（≤ 80 MB）；后台自动切块、页码断言后增量刷新，完成后自动刷新列表。入库只更新浏览索引，<b>不进入问答检索</b>；相同文件按 SHA256 去重。令牌由服务器管理员提供。</div>
     </div>
 
     <div v-if="errorMsg" class="gl-error">{{ errorMsg }}</div>
@@ -224,5 +321,18 @@ onMounted(loadDocs)
 .gl-chunk-src { margin-top: 8px; font-size: 11px; color: #94a3b8; }
 .gl-empty { padding: 24px; color: #94a3b8; font-size: 13px; }
 .gl-foot { flex-shrink: 0; font-size: 11px; color: #94a3b8; line-height: 1.6; }
+.gl-search .gl-add { background: #eef4ff; color: #1e40af; border: 1px solid #cbdcf7; }
+.gl-upload { border: 1px solid #dbe6f7; background: #f8fbff; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.gl-upload-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.gl-upload-row input[type=file] { font-size: 12px; max-width: 250px; }
+.gl-upload-row input:not([type=file]) { padding: 7px 10px; border: 1px solid #d7dee8; border-radius: 7px; font-size: 12px; outline: none; background: #fff; }
+.gl-upload-name { width: 220px; }
+.gl-upload-token { width: 140px; }
+.gl-upload-row button { padding: 8px 16px; border: none; border-radius: 7px; background: #1e40af; color: #fff; font-size: 12px; cursor: pointer; }
+.gl-upload-row button:disabled { opacity: .6; cursor: default; }
+.gl-upload-msg { font-size: 12px; color: #1e40af; }
+.gl-upload-msg.bad { color: #b91c1c; }
+.gl-upload-job { font-size: 11px; color: #64748b; font-family: ui-monospace, Consolas, monospace; }
+.gl-upload-note { font-size: 11px; color: #64748b; line-height: 1.6; }
 @media (max-width: 1200px) { .gl-grid { grid-template-columns: 220px minmax(0, 1fr); } .gl-pages { display: none; } .gl-search input { width: 220px; } }
 </style>
