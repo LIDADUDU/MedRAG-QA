@@ -210,7 +210,7 @@ qic_mapping:
 # 确定性规则层（可解释、零额外 LLM 调用、可离线评测）。llm_judge 仅为 S4.5
 # 预留字段，当前 enabled=false 且不生效；不要据此认为已启用大模型判官。
 review:
-  enabled: false
+  enabled: true
   max_retry: 1
   min_support_ratio: 0.12        # 结论 2-gram 在检索依据中的覆盖率下限
   min_answer_chars: 10
@@ -264,15 +264,15 @@ review:
     note: "S4.5 待用户拍板审核模型后实施；S4 仅规则层生效"
 
 # S5a 双路 RAG：Doc 段落路开关与融合参数（改这里不触发 --reload，热更新生效）
-# 独立索引 data/docs/（git 不跟踪，另行备份）；KG 路与 data/faiss_index/ 老索引不受影响。
+# 独立索引 data/docs_gl/（S5b 指南库；data/docs/ 为 S5a 段落库对照，均不跟踪 git、另行备份）；KG 路与 data/faiss_index/ 老索引不受影响。
 # enabled=false 时 /qa 与 S4 逐字节一致（13 键响应）；true 时追加 traceability 键（14 键）。
 # 融合策略（2026-11-15 拍板）：每路保底配额 + 统一归一化 rerank；见 utils/doc_retrieval.py。
 doc_retrieval:
   enabled: false
-  index_path: data/docs/doc_faiss.index
-  ids_path: data/docs/chunk_ids.npy
-  chunks_path: data/docs/chunks.jsonl
+  index_path: data/docs_gl/doc_faiss.index
+  ids_path: data/docs_gl/chunk_ids.npy
+  chunks_path: data/docs_gl/chunks.jsonl
   doc_candidate_k: 20        # Doc 路 FAISS 召回深度
   doc_quota_max: 2           # 单次回答中 Doc 路最多占的条数（有入围时保底 1 条）
   doc_min_score: 0.20        # 归一化 rerank 分低于此值不占配额
-  note: "S5a 语料为 knowledge.json 段落库；S5b 换指南库时只改索引三路径"
+  note: "S5b 指南库（6 篇糖尿病/高血压，data/docs_gl/）；回退 S5a 段落库改回 data/docs/ 三路径"

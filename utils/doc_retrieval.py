@@ -9,7 +9,9 @@
      本模块完全不被加载，/qa 行为与 S4 逐字一致（消融基线保护）。
   ② fail-safe：索引缺失 / 加载失败 / 任何异常 → 降级 KG-only，绝不 500。
   ③ 溯源：融合后的每条依据产出对齐的 traceability 项——Doc 条目带
-     chunk_id（doc_id/page/span 在 S5b 指南库落地），KG 条目标 KG-RAG。
+     chunk_id / source / score，S5b 指南库段落另带 guideline / page / section
+     （前端 isCitation 自动渲染「指南名 · 第 X 页 · §章节」蓝字引用）；
+     KG 条目标 KG-RAG（S5a 段落库无坐标，仅链路标注）。
 
 融合策略（拍板于 2026-11-15）：每路保底配额 + 统一归一化 rerank。
   - Doc 候选先经同一 reranker 打分并 sigmoid 归一化（与 KG 路同量纲）；
@@ -41,9 +43,9 @@ BGE_QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
 DEFAULTS: Dict[str, Any] = {
     "enabled": False,
-    "index_path": "data/docs/doc_faiss.index",
-    "ids_path": "data/docs/chunk_ids.npy",
-    "chunks_path": "data/docs/chunks.jsonl",
+    "index_path": "data/docs_gl/doc_faiss.index",
+    "ids_path": "data/docs_gl/chunk_ids.npy",
+    "chunks_path": "data/docs_gl/chunks.jsonl",
     "doc_candidate_k": 20,
     "doc_quota_max": 2,
     "doc_min_score": 0.20,
@@ -123,7 +125,8 @@ class DocRetriever:
         """Doc 段落召回：FAISS 余弦召回 → 同一 reranker 归一化打分。
 
         返回 (items, meta)；items 按 rerank 分数降序，每项
-        {text, score, chunk_id, source}。异常时 ([], {error: ...})。
+        {text, score, chunk_id, source, guideline, page, section}。
+        异常时 ([], {error: ...})。
         """
         cfg = effective_settings()
         meta: Dict[str, Any] = {"enabled": True}
@@ -157,11 +160,16 @@ class DocRetriever:
             by_text = {t: cid for t, cid in zip(cand_texts, cand_ids)}
             for text, logit in scored:
                 s = max(-30.0, min(30.0, float(logit)))
+                rec = self._chunks.get(by_text.get(text, ""), {})
                 items.append({
                     "text": text,
                     "score": 1.0 / (1.0 + math.exp(-s)),
                     "chunk_id": by_text.get(text, ""),
-                    "source": self._chunks.get(by_text.get(text, ""), {}).get("source", "knowledge.json"),
+                    "source": rec.get("source", "knowledge.json"),
+                    # S5b：原文坐标随段落透传；S5a 段落库无这些字段时为 None
+                    "guideline": rec.get("guideline"),
+                    "page": rec.get("pdf_page"),
+                    "section": rec.get("section"),
                 })
             meta["n_scored"] = len(items)
             meta["score_max"] = round(items[0]["score"], 3) if items else None
@@ -172,6 +180,26 @@ class DocRetriever:
             return [], {"enabled": True, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+def _doc_trace(d: Dict[str, Any]) -> Dict[str, Any]:
+    """Doc 证据溯源项：基础坐标 + S5b 原文坐标（guideline/page/section）。
+
+    前端 sourceText/isCitation 识别 guideline 或 page 非空即走
+    「指南名 · 第 X 页 · §章节」蓝字引用；S5a 段落库无坐标时不带这两键。
+    """
+    t: Dict[str, Any] = {
+        "doc": d.get("chunk_id"),
+        "source": d.get("source"),
+        "score": round(float(d.get("score") or 0.0), 3),
+    }
+    if d.get("guideline"):
+        t["guideline"] = d["guideline"]
+        if d.get("page") is not None:
+            t["page"] = d["page"]
+        if d.get("section"):
+            t["section"] = d["section"]
+    return t
+
+
 def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, Any]],
                 reranker, top_k: int, quota_max: int, min_score: float,
                 ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
@@ -179,9 +207,8 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
 
     返回 (final_texts, traceability, stats)：
       - final_texts 与 S4 约定一致：最高分置于末尾；
-      - traceability 与 final_texts 等长：Doc 项 {doc, source, score}，
-        KG 项 {source: KG-RAG, score}（S5a 不改 generate.py，KG 项无 node_id；
-        节点级坐标由 sidecar 映射在 S5b 落地）。
+      - traceability 与 final_texts 等长：Doc 项经 _doc_trace（S5b 带
+        guideline/page/section），KG 项 {source: KG-RAG, score}。
     """
     top_k = max(1, int(top_k))
     quota_max = max(0, int(quota_max))
@@ -199,8 +226,7 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
     if not kg_texts:
         picked = list(doc_picks[:top_k])
         picked.sort(key=lambda x: x["score"])          # 最高分置于末尾
-        trace = [{"doc": d["chunk_id"], "source": d["source"], "score": round(d["score"], 3)}
-                 for d in picked]
+        trace = [_doc_trace(d) for d in picked]
         stats["n_doc_in_final"] = len(picked)
         return [d["text"] for d in picked], trace, stats
 
@@ -215,7 +241,9 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
         if text in doc_by_text:
             d = doc_by_text[text]
             annotated.append({"text": text, "score": s, "path": "doc",
-                              "chunk_id": d["chunk_id"], "source": d["source"]})
+                              "chunk_id": d["chunk_id"], "source": d["source"],
+                              "guideline": d.get("guideline"), "page": d.get("page"),
+                              "section": d.get("section")})
         else:
             annotated.append({"text": text, "score": s, "path": "kg"})
 
@@ -245,7 +273,7 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
     trace: List[Dict[str, Any]] = []
     for a in selected:
         if a["path"] == "doc":
-            trace.append({"doc": a["chunk_id"], "source": a["source"], "score": round(a["score"], 3)})
+            trace.append(_doc_trace(a))
         else:
             trace.append({"source": "KG-RAG", "score": round(a["score"], 3)})
     stats["n_doc_in_final"] = n_doc
