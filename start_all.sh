@@ -4,7 +4,7 @@
 # 用法: bash start_all.sh
 # 顺序: ollama → neo4j → web（后端8000 + 前端5173）
 # 特性: 幂等、逐服务起+逐服务验、汇总自检（与 stop_all.sh 对称）
-# 说明: 内含 Neo4j 密码 REDACTED_BY_HISTORY_SCRUB 与 conda 路径，环境变更请同步修改
+# 说明: Neo4j 凭据统一从 config/config.yaml 读取（本脚本不含明文口令）；conda 路径如变更请同步修改
 # ============================================================
 set -u
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
@@ -35,7 +35,10 @@ fi
 # ---------- ③ 依赖体检（ollama API + Neo4j 连接） ----------
 echo "--- 依赖体检 ---"
 curl -s http://localhost:11434/api/version >/dev/null && ok "ollama API 就绪" || fail "ollama API 无响应"
-cypher-shell -a bolt://localhost:7687 -u neo4j -p 'REDACTED_BY_HISTORY_SCRUB' "RETURN 1;" >/dev/null 2>&1 && ok "Neo4j 连接就绪" || fail "Neo4j 连接失败（查服务/密码）"
+# Neo4j 口令只经环境变量传给 cypher-shell，不写入脚本、命令行参数或 ps 输出
+NEO4J_PWD="$(python3 -c 'import yaml; print(yaml.safe_load(open("/data/medigraph/MediGraphRAG/config/config.yaml"))["neo4j"]["password"])')"
+NEO4J_PASSWORD="$NEO4J_PWD" cypher-shell -a bolt://localhost:7687 -u neo4j --non-interactive "RETURN 1;" >/dev/null 2>&1 && ok "Neo4j 连接就绪" || fail "Neo4j 连接失败（查服务/密码）"
+unset NEO4J_PWD
 
 # ---------- ④ web 双服务：启动 + 分项验证 ----------
 source /home/yxxxzy/miniconda3/etc/profile.d/conda.sh
