@@ -33,8 +33,8 @@ async function submit() {
   <div class="login-wrap">
     <div class="login-card">
       <div class="login-logo"><BrandLogo :size="52" glow /></div>
-      <h1>医学知识问答系统</h1>
-      <p class="login-sub">请登录后使用问答、知识图谱与指南知识库</p>
+      <h1>Med Q&A</h1>
+      <p class="login-sub">请登录后使用</p>
       <form @submit.prevent="submit">
         <label>
           <span>用户名</span>
