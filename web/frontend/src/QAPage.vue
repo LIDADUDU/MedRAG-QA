@@ -1,7 +1,7 @@
 <template>
   <div class="qa-page">
     <header class="qa-topbar">
-      <div class="qa-topbar-title">医学知识问答</div>
+      <div class="qa-topbar-title">医学问答</div>
       <select v-model="userLevel" class="qa-mode" name="user-level" title="切换回答风格">
         <option value="doctor">医生模式</option>
         <option value="patient">患者模式</option>

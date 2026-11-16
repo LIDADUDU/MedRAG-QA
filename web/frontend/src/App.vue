@@ -445,7 +445,7 @@ onMounted(() => {
 const userMenuOpen = ref(false)
 const showAccount = ref(false)
 const avatarKey = ref(0)  // 头像上传后强制刷新缓存
-const viewTitle = computed(() => ({ qa: '医学知识问答', graph: '知识图谱', library: '指南知识库', admin: '系统管理' }[currentView.value] || 'Med Q&A'))
+const viewTitle = computed(() => ({ qa: '医学问答', graph: '知识图谱', library: '指南知识库', admin: '系统管理' }[currentView.value] || 'Med Q&A'))
 const avatarSrc = computed(() => {
   const u = user.value
   if (!u || !u.avatar_url) return ''
