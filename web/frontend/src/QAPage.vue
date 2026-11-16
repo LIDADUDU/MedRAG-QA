@@ -117,13 +117,16 @@
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
         </button>
       </div>
-      <div class="qa-note">⚕ 本系统基于知识图谱与临床指南检索生成，仅供参考，不构成医疗建议，请遵医嘱</div>
+      <div class="qa-note-row">
+        <div class="qa-note">⚕ 本系统基于知识图谱与临床指南检索生成，仅供参考，不构成医疗建议，请遵医嘱</div>
+        <button class="qa-clear-btn" :disabled="loading" title="清空本账号的对话记录" @click="clearChat">清空对话</button>
+      </div>
     </footer>
   </div>
 </template>
 
 <script setup>
-import { ref, nextTick } from 'vue'
+import { ref, nextTick, onMounted } from 'vue'
 import { renderMarkdown } from './utils/markdown'
 import BrandLogo from './BrandLogo.vue'
 const API_BASE_URL = ''
@@ -139,9 +142,48 @@ const newStages = () => STAGES.map((label, i) => ({
   summary: '', detail: {}, attempt: 0
 }))
 
+const WELCOME_TEXT = '你好，我是医学问答助手。提问后我会检索医学知识图谱与临床指南，并严格依据检索到的证据作答、给出依据。'
 const messages = ref([
-  { role: 'assistant', text: '你好，我是医学问答助手。提问后我会检索医学知识图谱与临床指南，并严格依据检索到的证据作答、给出依据。' }
+  { role: 'assistant', text: WELCOME_TEXT }
 ])
+
+// S8-P4：对话持久化——刷新后从服务器恢复本人对话（欢迎语不入库，始终本地置顶）
+const restoreChat = async () => {
+  try {
+    const r = await fetch('/qa/chat/history?limit=200')
+    if (!r.ok) return
+    const d = await r.json().catch(() => ({}))
+    if (!d.ok || !Array.isArray(d.items) || !d.items.length) return
+    const restored = d.items.map((it) => {
+      if (it.role === 'user') return { role: 'user', text: it.text }
+      const meta = it.meta || {}
+      return {
+        role: 'assistant', text: it.text || '',
+        knowledges: meta.knowledges || [],
+        traceability: meta.traceability || null,
+        review: meta.review || null,
+        shortCircuit: !!meta.short_circuit,
+        stages: [],            // 思考过程卡不回放；空数组保证短路提示等分支正常
+        mode: 'restored', error: null
+      }
+    })
+    messages.value = [{ role: 'assistant', text: WELCOME_TEXT }, ...restored]
+    await scrollBottom()
+  } catch (e) { /* 未登录/网络抖动：保持欢迎语即可 */ }
+}
+
+const clearChat = async () => {
+  if (loading.value) return
+  try {
+    const r = await fetch('/qa/chat/history', { method: 'DELETE' })
+    const d = await r.json().catch(() => ({}))
+    if (!d.ok) return
+    messages.value = [{ role: 'assistant', text: WELCOME_TEXT }]
+    await scrollBottom()
+  } catch (e) { /* 静默 */ }
+}
+
+onMounted(restoreChat)
 
 const pct = (v) => v == null ? '—' : (Number(v) * 100).toFixed(0) + '%'
 const levelText = (p) => (p && p.level === 'patient') ? '患者模式（通俗科普 + 免责）' : '医生模式（专业表述）'
@@ -568,7 +610,11 @@ const ask = async () => {
 .qa-send:hover:not(:disabled) { background: #1e3a8a; }
 .qa-send:active:not(:disabled) { transform: scale(0.94); }
 .qa-send:disabled { background: #b0bec5; cursor: not-allowed; }
-.qa-note { margin-top: 10px; text-align: center; font-size: 11.5px; color: #b0bec5; }
+.qa-note-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.qa-note { flex: 1; margin: 0; text-align: center; font-size: 11.5px; color: #b0bec5; }
+.qa-clear-btn { flex: none; border: none; background: none; color: #b0bec5; font-size: 11.5px; cursor: pointer; padding: 2px 8px; border-radius: 6px; }
+.qa-clear-btn:hover { color: #1e40af; background: #eef2ff; }
+.qa-clear-btn:disabled { opacity: .5; cursor: default; }
 
 @media (max-width: 768px) {
   .qa-topbar { padding: 10px 14px; }
@@ -585,5 +631,7 @@ const ask = async () => {
   .qa-text { padding: 12px 14px; font-size: 14px; line-height: 1.75; }
   .qa-composer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
   .qa-note { font-size: 10.5px; line-height: 1.5; }
+  .qa-note-row { flex-wrap: wrap; }
+  .qa-clear-btn { margin-left: auto; }
 }
 </style>

@@ -14,6 +14,7 @@ from typing import Optional
 from utils import auth as authmod
 from utils import governance as gov
 from utils import branding as brand
+from utils import chat_store as chatdb
 
 router = APIRouter()
 
@@ -258,6 +259,23 @@ async def delete_brand_logo(request: Request, user=Depends(authmod.require_admin
     gov.audit("brand.logo_reset", target="logo", detail="removed=%d" % n,
               actor=_actor(user), ip=_ip(request))
     return {"ok": True, "custom": False, "removed": n}
+
+
+# ---------------------------------------------------------------------------
+# 对话持久化（S8-P4：登录用户本人可读/可清空）
+# ---------------------------------------------------------------------------
+@router.get("/qa/chat/history")
+def chat_history(limit: int = 200, user=Depends(authmod.require_user)):
+    items = chatdb.list_messages(user["user_id"], limit)
+    return {"ok": True, "items": items}
+
+
+@router.delete("/qa/chat/history")
+def chat_history_clear(request: Request, user=Depends(authmod.require_user)):
+    n = chatdb.clear_messages(user["user_id"])
+    gov.audit("user.chat_clear", target=user["username"], detail="deleted=%d" % n,
+              actor=_actor(user), ip=_ip(request))
+    return {"ok": True, "deleted": n}
 
 
 # ---------------------------------------------------------------------------

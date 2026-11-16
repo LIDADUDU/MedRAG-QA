@@ -31,6 +31,7 @@ from utils.orchestrator import run_qa, STAGE_LABELS
 # P1（S8 底座）：登录/会话/角色 + 文档库 SQLite 投影（见 data/eval/system_auth_db_design.md）
 from utils import auth as authmod
 from utils import library_db as libdb
+from utils import chat_store as chatdb
 # P3 治理：设置表/审计/备份（见同设计稿 §5-6）
 from utils import governance as gov
 from web.api.gov_api import router as gov_router
@@ -387,6 +388,11 @@ async def qa_endpoint(request: QARequest, user=Depends(authmod.require_read)):
 
         rec = _qa_log_rec(state, request.question, level, t0)
         _write_qa_log(rec)
+        # S8-P4：登录用户对话持久化（匿名不存；欢迎语由前端自理）
+        if user:
+            chatdb.append_message(user["user_id"], "user", request.question)
+            chatdb.append_message(user["user_id"], "assistant", state.final,
+                                  meta=_qa_response(state))
         logger.info(
             f"QA完成: 问题='{request.question[:30]}' 意图={state.intent}"
             f"({state.intent_label}/{state.intent_result.method}) 短路={state.short_circuit}"
@@ -431,6 +437,11 @@ async def qa_stream_endpoint(request: QARequest, user=Depends(authmod.require_re
             run_qa(state, _get_fetcher(), on_stage=on_stage)
             rec = _qa_log_rec(state, request.question, level, t0)
             _write_qa_log(rec)
+            # S8-P4：登录用户对话持久化（与 /qa 同口径）
+            if user:
+                chatdb.append_message(user["user_id"], "user", request.question)
+                chatdb.append_message(user["user_id"], "assistant", state.final,
+                                      meta=_qa_response(state))
             logger.info(
                 f"QA流完成: 问题='{request.question[:30]}' 意图={state.intent}"
                 f" 审核={(state.review or {}).get('verdict')}/conf={state.confidence}"
