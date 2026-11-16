@@ -29,8 +29,11 @@ verdict 语义：
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 from .qa_state import QAState
@@ -208,6 +211,217 @@ def _check_medical(state: QAState, c: Dict[str, Any]) -> Dict[str, Any]:
     return {"status": "pass", "detail": "未见绝对化承诺；免责边界符合要求", "metrics": metrics}
 
 
+# ---------------------------------------------------------------------------
+# S4 越界 / grounding 标注层（data/eval/s4_grounding_design.md · 档 1）
+#
+# 核心设计决定（勿改）：结果只写入 state.review["grounding"]，**绝不进
+# checks / warnings / score_breakdown**，不参与 _confidence()/_verdict()，
+# 不改 state.final / 检索 / 生成 —— 120 题基准与全部消融基线保持可比。
+# 档 1 = 只写日志（qa_log 全量留存），前端天然不可见；默认 enabled=false。
+# L1 句子级字面支撑 + L2 实体级被引/语料覆盖；纯规则、零 LLM、只读输入。
+# ---------------------------------------------------------------------------
+GROUNDING_DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "annotate_only": True,            # 档 1 恒定只标注；档 2/3 另拍板（档 3 禁止）
+    "min_sentence_support": 0.15,
+    "min_sentence_chars": 12,
+    "entity_suffix_check": True,
+    "corpus_scope_check": True,       # 语料口径 = data/docs_gl/ 976 段（LB 暂不纳入）
+    "exclude_disclaimer": True,
+    "exclude_honest_refusal": True,
+    "max_flagged_sentences": 5,
+    "max_flagged_entities": 8,
+}
+
+# 免责 / 模板句白名单（grounding 专用；不得复用 disclaimer_patterns，
+# 否则会改变 _check_medical 行为、破坏零行为变化）
+_G_DISCLAIMER = (
+    "遵医嘱", "咨询医生", "咨询医师", "就医", "医生指导", "医师指导",
+    "专业医师", "专业医疗人员", "临床判断", "不建议自行", "请在医生",
+    "最终诊断", "由专业", "以医生", "仅供参考",
+)
+
+# 与离线原型（prototype_grounding.py）同口径的「风险 token」信号
+_G_RISK_PAT = re.compile(
+    r"\d|《[^》]+》|[A-Za-z]{2,}|(?:格雷|他汀|单抗|抑制剂|活检|细胞学|测定|检查|评估|"
+    r"方案|剂量|转诊|禁忌|适应证|并发症|随访|筛查|影像|穿刺|肿块|综合评估)"
+)
+
+# 实体抽取：正则后缀规则（prototype_entities.py 验证口径）+ jieba 后缀裁剪
+_G_ENTITY_PATTERNS = {
+    "drug": re.compile(r"[一-龥]{1,5}(?:格雷|他汀|单抗|沙坦|普利|地平|洛尔|替尼|霉素|西林|布洛芬|二甲双胍|胰岛素)"),
+    "procedure": re.compile(r"[一-龥]{2,8}(?:细胞学|活检|穿刺|切除术|分子生物学检查|影像学检查|尿酮体检测|糖化血红蛋白)"),
+    "title": re.compile(r"《[^》]{2,40}》"),
+    "number": re.compile(r"\d+(?:\.\d+)?\s*(?:mg|mmHg|mmol/L|%|g/d|U|IU|次)"),
+    "abbrev": re.compile(r"\b[A-Z]{2,}\b"),
+}
+_G_ENTITY_STOP = ("进行检查", "相关检查", "综合评估", "定期随访", "治疗策略",
+                  "风险因素", "个体化", "临床判断")
+_G_ENTITY_SUFFIXES = (
+    "格雷", "他汀", "单抗", "沙坦", "普利", "地平", "洛尔", "替尼", "霉素", "西林",
+    "布洛芬", "二甲双胍", "胰岛素", "抑制剂", "细胞学", "活检", "穿刺",
+    "检查", "检测", "测定", "切除术", "移植术", "造影", "超声", "糖化血红蛋白",
+)
+
+_G_CORPUS = {"stamp": None, "text": None}
+_G_JIEBA = {"ok": None}
+_GL_CHUNKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "data", "docs_gl", "chunks.jsonl")
+
+
+def _gnorm(s: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s or ""))
+
+
+def _g_clean(line: str) -> str:
+    return re.sub(r"\*\*|`|^\s*[-*>\d]+[.、)\s]*", "", line).strip()
+
+
+def _g_sentences(answer: str, min_chars: int) -> Tuple[List[str], int]:
+    """按行 + 。！？；分句；返回（句子列表， 过滤掉的短句数）。"""
+    out: List[str] = []
+    n_short = 0
+    for raw in (answer or "").split("\n"):
+        line = _g_clean(raw)
+        if len(line) < min_chars:
+            if line:
+                n_short += 1
+            continue
+        for seg in re.split(r"[。！？；!?;]", line):
+            seg = seg.strip(" ，,：:")
+            if len(seg) >= min_chars:
+                out.append(seg)
+            elif seg:
+                n_short += 1
+    return out, n_short
+
+
+def _g_entities(text: str) -> set:
+    out = set()
+    for kind, pat in _G_ENTITY_PATTERNS.items():
+        for m in pat.findall(text):
+            e = _gnorm(m if isinstance(m, str) else m[0])
+            if len(e) >= 2 and e not in _G_ENTITY_STOP:
+                out.add((kind, e))
+    # jieba 分词 + 后缀裁剪（s4 设计 §3 教训②）；jieba 不可用时静默降级为纯正则
+    if _G_JIEBA["ok"] is None:
+        try:
+            import jieba  # noqa: F401
+            _G_JIEBA["ok"] = True
+        except Exception:  # noqa: BLE001
+            _G_JIEBA["ok"] = False
+    if _G_JIEBA["ok"]:
+        import jieba
+        for tok in jieba.cut(text or ""):
+            tok = _gnorm(tok)
+            if 2 <= len(tok) <= 12 and tok not in _G_ENTITY_STOP \
+                    and tok.endswith(_G_ENTITY_SUFFIXES):
+                out.add(("term", tok))
+    return out
+
+
+def _corpus_norm() -> str:
+    """GL 976 段语料（只读）规范化拼接；进程内缓存 + mtime 失效。"""
+    try:
+        st = os.stat(_GL_CHUNKS)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    if _G_CORPUS["stamp"] == stamp and _G_CORPUS["text"] is not None:
+        return _G_CORPUS["text"]
+    parts: List[str] = []
+    try:
+        with open(_GL_CHUNKS, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    parts.append(str(json.loads(line).get("text") or ""))
+                except Exception:  # noqa: BLE001
+                    continue
+    except OSError:
+        return ""
+    text = _gnorm("".join(parts))
+    _G_CORPUS["stamp"] = stamp
+    _G_CORPUS["text"] = text
+    return text
+
+
+def _grounding_core(answer: str, cited_texts: List[str], short_circuit: bool,
+                    honest_refusal: bool, g: Dict[str, Any]) -> Dict[str, Any]:
+    """grounding 纯函数：answer + 被引文本 → 标注 dict。状态只有 pass/warn/skipped。"""
+    t0 = time.time()
+
+    def _done(d: Dict[str, Any]) -> Dict[str, Any]:
+        d.setdefault("version", 1)
+        d.setdefault("enabled", True)
+        d["elapsed_s"] = round(time.time() - t0, 4)
+        return d
+
+    if short_circuit:
+        return _done({"status": "skipped", "reason": "short_circuit",
+                      "excluded": {"short_circuit": 1}})
+    if honest_refusal and g.get("exclude_honest_refusal", True):
+        return _done({"status": "skipped", "reason": "honest_refusal",
+                      "excluded": {"honest_refusal": 1}})
+    min_chars = int(g.get("min_sentence_chars", 12))
+    thr = float(g.get("min_sentence_support", 0.15))
+    sents, n_short = _g_sentences(answer, min_chars)
+    cited_pool: set = set()
+    cited_norm = ""
+    for t in cited_texts or []:
+        cited_pool |= _grams(t)
+        cited_norm += _gnorm(t)
+    low: List[Dict[str, Any]] = []
+    n_disclaimer = 0
+    for s in sents:
+        if g.get("exclude_disclaimer", True) and any(p in s for p in _G_DISCLAIMER):
+            n_disclaimer += 1
+            continue
+        sg = _grams(s)
+        ratio = round(len(sg & cited_pool) / len(sg), 3) if sg and cited_pool else 0.0
+        if ratio < thr and _G_RISK_PAT.search(s):
+            low.append({"text": s, "cited_support": ratio, "reason": "low_cited_support"})
+    low = low[: int(g.get("max_flagged_sentences", 5))]
+    unsup: List[str] = []
+    ooc: List[str] = []
+    if g.get("entity_suffix_check", True):
+        corpus = _corpus_norm() if g.get("corpus_scope_check", True) else ""
+        for _kind, e in _g_entities(answer):
+            if e in cited_norm:
+                continue
+            (unsup if (corpus and e in corpus) else ooc).append(e)
+        cap = int(g.get("max_flagged_entities", 8))
+        unsup = sorted(set(unsup))[:cap]
+        ooc = sorted(set(ooc))[:cap]
+    return _done({
+        "status": "warn" if (low or unsup or ooc) else "pass",
+        "n_sentences": len(sents),
+        "low_support_sentences": low,
+        "unsupported_entities": unsup,
+        "out_of_corpus_entities": ooc,
+        "excluded": {"disclaimer": n_disclaimer, "short": n_short},
+    })
+
+
+def _check_grounding(state: QAState, c: Dict[str, Any]) -> Dict[str, Any]:
+    """S4 越界标注（档 1）：只读 final/evidences，纯本地规则，零 LLM。
+
+    输入只读 state.final / state.evidences / state.short_circuit；
+    不重新检索、不重新生成；结果只进 state.review["grounding"]。
+    """
+    g = dict(GROUNDING_DEFAULTS)
+    g.update(c.get("grounding") or {})
+    cited: List[str] = []
+    for e in (state.evidences or []):
+        cited.append(str(e.get("text") or "") if isinstance(e, dict) else str(e or ""))
+    head = (state.final or "")[: int(c.get("refusal_head_chars", 80))]
+    refused = bool(_hits(head, c.get("honest_refusal_patterns") or []))
+    return _grounding_core(state.final or "", cited,
+                           bool(state.short_circuit), refused, g)
+
+
 def _confidence(state: QAState, checks: Dict[str, Any], c: Dict[str, Any]) -> Tuple[float, Dict[str, float]]:
     """可解释的扣分制 confidence：每一项扣分都能在 score_breakdown 里复核。"""
     if state.short_circuit:
@@ -264,13 +478,26 @@ def review_agent(state: QAState, retries: int = 0,
     为 verdict=error 且 confidence=None，保证 /qa 永不 500。
     """
     t0 = time.time()
+    grounding = None
     try:
         c = get_review_settings()
+        # S4 越界标注（档 1）：独立开关，结果只进 review["grounding"]，
+        # 绝不进 checks/warnings/score_breakdown、不动 verdict/confidence/final。
+        g_cfg = dict(GROUNDING_DEFAULTS)
+        g_cfg.update(c.get("grounding") or {})
+        if g_cfg.get("enabled"):
+            try:
+                grounding = _check_grounding(state, c)
+            except Exception as ge:  # noqa: BLE001 —— 标注层故障不影响审核与回答
+                grounding = {"version": 1, "enabled": True, "status": "error",
+                             "error": "%s: %s" % (type(ge).__name__, ge)}
         if not c.get("enabled", True):
             state.review = {"version": REVIEW_VERSION, "verdict": "disabled",
                             "confidence": None, "checks": {}, "retries": retries,
                             "retry_history": history or [], "caveat": None,
                             "llm_judge": False}
+            if grounding is not None:
+                state.review["grounding"] = grounding
             state.confidence = None
             state.step("⑤ 审核：配置已关闭（review.enabled=false），confidence 保持 None。")
             return state
@@ -301,6 +528,8 @@ def review_agent(state: QAState, retries: int = 0,
             "elapsed_s": round(time.time() - t0, 4),
             "llm_judge": bool((c.get("llm_judge") or {}).get("enabled", False)),
         }
+        if grounding is not None:
+            state.review["grounding"] = grounding
         state.confidence = confidence
         state.step(
             "⑤ 审核（ReviewAgent / S4）：事实=%s、逻辑=%s、规范=%s → %s，"
@@ -318,6 +547,8 @@ def review_agent(state: QAState, retries: int = 0,
             "error": "%s: %s" % (type(e).__name__, e),
             "llm_judge": False,
         }
+        if grounding is not None:
+            state.review["grounding"] = grounding
         state.confidence = None
         state.step("⑤ 审核：内部异常，降级为「审核不可用」，不影响回答与检索。")
         return state

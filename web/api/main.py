@@ -800,7 +800,7 @@ async def library_job(job_id: str, user=Depends(authmod.require_user)):
 
 
 @app.delete("/qa/library/docs/{doc_id}")
-async def library_doc_delete(doc_id: str, purge: bool = False,
+async def library_doc_delete(doc_id: str, request: Request, purge: bool = False,
                              user=Depends(authmod.require_admin)):
     """P1 软删（默认）：status=deleted，浏览/检索/引用立即过滤，JSONL 保留可回滚。
     purge=true：硬删（DB 行 + JSONL 行 + PDF 文件），admin 压缩/彻底移除用。"""
@@ -850,7 +850,7 @@ async def library_index_status(user=Depends(authmod.require_admin)):
 
 
 @app.post("/qa/library/index/rebuild")
-async def library_index_rebuild(user=Depends(authmod.require_admin)):
+async def library_index_rebuild(request: Request, user=Depends(authmod.require_admin)):
     """后台子进程全量重建 ext 索引（向量优先取库，缺失补编码）。"""
     log_path = os.path.join(_LIB_JOBS_DIR, ".index_rebuild.log")
     cmd = [sys.executable, "scripts/build_library_index.py"]
