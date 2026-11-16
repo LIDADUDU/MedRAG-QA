@@ -12,7 +12,8 @@ export function renderMarkdown(source) {
   if (!source) return ''
   const lines = String(source).replace(/\r\n?/g, '\n').split('\n')
   const out = []
-  let list = null
+  let list = null       // 'ol' | 'ul' | null
+  let listGap = false   // 空行后延迟关闭列表，避免 1.\n\n2. 被拆成多个 <ol>
   let paragraph = []
 
   const flushParagraph = () => {
@@ -23,11 +24,12 @@ export function renderMarkdown(source) {
   }
   const closeList = () => {
     if (list) { out.push('</' + list + '>'); list = null }
+    listGap = false
   }
 
   for (const raw of lines) {
     const line = raw.trim()
-    if (!line) { flushParagraph(); closeList(); continue }
+    if (!line) { flushParagraph(); if (list) listGap = true; continue }
 
     const heading = line.match(/^(#{1,6})\s+(.*)$/)
     if (heading) {
@@ -37,13 +39,24 @@ export function renderMarkdown(source) {
       continue
     }
 
-    const ordered = line.match(/^\d+[.)]\s+(.*)$/)
+    const ordered = line.match(/^(\d+)[.)]\s+(.*)$/)
     const bullet = line.match(/^[-*+]\s+(.*)$/)
     if (ordered || bullet) {
       flushParagraph()
       const kind = ordered ? 'ol' : 'ul'
-      if (list !== kind) { closeList(); out.push('<' + kind + '>'); list = kind }
-      out.push('<li>' + inline((ordered || bullet)[1]) + '</li>')
+      if (list !== kind) {
+        closeList()
+        if (kind === 'ol' && ordered) {
+          const n = parseInt(ordered[1], 10)
+          out.push(n !== 1 ? '<ol start="' + n + '">' : '<ol>')
+        } else {
+          out.push('<' + kind + '>')
+        }
+        list = kind
+      }
+      listGap = false
+      const text = ordered ? ordered[2] : bullet[1]
+      out.push('<li>' + inline(text) + '</li>')
       continue
     }
 

@@ -97,7 +97,7 @@
           <!-- 依据知识：沿用 S4 旧版 details 折叠样式；每条留 data-evidence-index，S5 按条挂载溯源 -->
           <details v-if="m.knowledges && m.knowledges.length" class="qa-src">
             <summary>📎 依据知识（{{ m.knowledges.length }} 条）</summary>
-            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from" :class="{ 'is-citation': isCitation(m.traceability[j]) }">来源：<a v-if="pdfUrl(m.traceability[j])" class="qa-cite-link" :href="pdfUrl(m.traceability[j])" target="_blank" rel="noopener" title="打开指南 PDF 对应页">{{ sourceText(m.traceability[j]) }}</a><template v-else>{{ sourceText(m.traceability[j]) }}</template></div></div>
+            <div v-for="(k, j) in m.knowledges" :key="j" class="qa-src-item" :data-evidence-index="j">{{ k }}<div v-if="m.traceability && m.traceability[j]" class="qa-src-from" :class="{ 'is-citation': isCitation(m.traceability[j]) }">来源：<a v-if="pdfUrl(m.traceability[j])" class="qa-cite-link" href="javascript:void(0)" @click="onCiteClick(m.traceability[j])" title="打开指南 PDF 对应页">{{ sourceText(m.traceability[j]) }}</a><template v-else>{{ sourceText(m.traceability[j]) }}</template></div></div>
           </details>
           <div v-else-if="m.stages && m.text && m.shortCircuit" class="qa-src-empty">本问为意图短路，未检索知识图谱</div>
         </div>
@@ -122,12 +122,16 @@
         <button class="qa-clear-btn" :disabled="loading" title="清空本账号的对话记录" @click="clearChat">清空对话</button>
       </div>
     </footer>
+    <Transition name="toast-fade">
+      <div v-if="toastMsg" class="qa-toast">{{ toastMsg }}</div>
+    </Transition>
   </div>
 </template>
 
 <script setup>
 import { ref, nextTick, onMounted } from 'vue'
 import { renderMarkdown } from './utils/markdown'
+import { isAnonymous } from './auth'
 import BrandLogo from './BrandLogo.vue'
 const API_BASE_URL = ''
 const question = ref('')
@@ -290,6 +294,23 @@ const pdfUrl = (t) => {
   if (!pdf) return ''
   const base = t.pdf_base || '/qa/guidelines/'
   return base + encodeURIComponent(pdf) + '#page=' + t.page
+}
+
+// S8-P7：访客模式引用点击拦截——不跳 PDF，弹提示
+const toastMsg = ref('')
+let toastTimer = null
+const showToast = (msg) => {
+  toastMsg.value = msg
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastMsg.value = '' }, 3000)
+}
+const onCiteClick = (t) => {
+  if (isAnonymous.value) {
+    showToast('访客模式无法查看原文 PDF，请登录后查看')
+    return
+  }
+  const url = pdfUrl(t)
+  if (url) window.open(url, '_blank', 'noopener')
 }
 
 const applyFinal = (msg, data) => {
@@ -615,6 +636,17 @@ const ask = async () => {
 .qa-clear-btn { flex: none; border: none; background: none; color: #b0bec5; font-size: 11.5px; cursor: pointer; padding: 2px 8px; border-radius: 6px; }
 .qa-clear-btn:hover { color: #1e40af; background: #eef2ff; }
 .qa-clear-btn:disabled { opacity: .5; cursor: default; }
+
+/* S8-P7：访客引用拦截 toast */
+.qa-toast {
+  position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%);
+  background: rgba(30, 41, 59, .88); color: #fff; font-size: 13px;
+  padding: 10px 22px; border-radius: 8px; z-index: 9999;
+  pointer-events: none; white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0,0,0,.18);
+}
+.toast-fade-enter-active, .toast-fade-leave-active { transition: opacity .25s, transform .25s; }
+.toast-fade-enter-from, .toast-fade-leave-to { opacity: 0; transform: translateX(-50%) translateY(8px); }
 
 @media (max-width: 768px) {
   .qa-topbar { padding: 10px 14px; }
