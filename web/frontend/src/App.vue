@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, nextTick, watch } from 'vue';
+import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import * as echarts from 'echarts';
 
 // 定义响应式数据
@@ -413,8 +413,24 @@ onMounted(() => {
   fetchMe();
 });
 
+// 用户区（侧栏左下角）：首字头像 + 名字/角色；user.avatar_url 预留自定义头像（P3 设置里换）
+const userMenuOpen = ref(false)
+const viewTitle = computed(() => ({ qa: '医学问答', graph: '知识图谱', library: '指南知识库' }[currentView.value] || '医学知识系统'))
+const avatarChar = computed(() => {
+  const n = (user.value?.username || '?').trim()
+  return n ? n[0].toUpperCase() : '?'
+})
+const avatarColor = computed(() => {
+  const palette = ['#2e6edf', '#7c3aed', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#4f46e5']
+  const n = user.value?.username || ''
+  let h = 0
+  for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0
+  return palette[h % palette.length]
+})
+
 const onLogout = async () => {
-  await logout();
+  userMenuOpen.value = false
+  await logout()
 };
 
 // 监听视图变化，确保在视图DOM更新后图表能正确初始化
@@ -432,11 +448,7 @@ watch(currentView, (newView) => {
       <button class="mobile-menu-btn" @click="sidebarOpen = !sidebarOpen" aria-label="菜单">
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
-      <div class="logo"></div>
-      <div class="user-bar">
-        <span class="user-name">{{ user.username }}<template v-if="user.role === 'admin'"> · 管理员</template></span>
-        <button class="logout-btn" @click="onLogout">退出</button>
-      </div>
+      <div class="logo">{{ viewTitle }}</div>
     </div>
     
     <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
@@ -486,6 +498,24 @@ watch(currentView, (newView) => {
 
           <!-- 知识点菜单已移除（功能被 QA 依据列表替代） -->
         </ul>
+
+        <!-- 用户区（侧栏左下角，参考 WorkBuddy/MiMo：头像+名字，菜单留 P3 扩展） -->
+        <div class="nav-user" :class="{ 'user-menu-open': userMenuOpen }">
+          <div v-if="userMenuOpen" class="nav-user-overlay" @click="userMenuOpen = false"></div>
+          <button class="nav-user-btn" @click="userMenuOpen = !userMenuOpen" :title="user.username">
+            <span class="user-avatar" :style="{ background: avatarColor }">
+              <img v-if="user.avatar_url" :src="user.avatar_url" alt="" />
+              <template v-else>{{ avatarChar }}</template>
+            </span>
+            <span class="nav-user-meta">
+              <span class="nav-user-name">{{ user.username }}</span>
+              <span class="nav-user-role">{{ user.role === 'admin' ? '管理员' : '用户' }}</span>
+            </span>
+          </button>
+          <div v-if="userMenuOpen" class="nav-user-menu">
+            <button class="nav-user-menu-item" @click="onLogout">退出登录</button>
+          </div>
+        </div>
       </div>
       
       <!-- 主页内容 -->
@@ -1002,6 +1032,23 @@ html, body {
     width: calc(100% - 60px);
     transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   }
+  /* 折叠态：用户区只留头像，菜单悬出 */
+  .left-navigation.sidebar-collapsed .nav-user {
+    padding: 12px 0;
+  }
+  .left-navigation.sidebar-collapsed .nav-user-btn {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  .left-navigation.sidebar-collapsed .nav-user-meta {
+    display: none;
+  }
+  .left-navigation.sidebar-collapsed .nav-user-menu {
+    left: 70px;
+    right: auto;
+    width: 160px;
+    bottom: 12px;
+  }
 }
 
 /* ===== 移动端：汉堡抽屉（第三轮） ===== */
@@ -1166,10 +1213,35 @@ html, body {
 
 /* 知识点视图+主页+搜索Logo 已移除 */
 
-/* P1 登录态 */
-.user-bar { margin-left: auto; display: flex; align-items: center; gap: 10px; padding-right: 6px; }
-.user-name { font-size: 12px; color: #475569; }
-.logout-btn { padding: 5px 12px; border: 1px solid #d7dee8; border-radius: 7px; background: #fff; color: #475569; font-size: 12px; cursor: pointer; }
-.logout-btn:hover { background: #f1f5f9; }
+/* P1 登录态：用户区在侧栏左下角（参考 WorkBuddy/MiMo） */
+.nav-user { position: relative; border-top: 1px solid #eaedf0; padding: 12px 14px; }
+.nav-user-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; border: none; border-radius: 10px;
+  background: transparent; cursor: pointer; text-align: left;
+  transition: background 0.2s;
+}
+.nav-user-btn:hover, .user-menu-open .nav-user-btn { background: #f0f4f9; }
+.user-avatar {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 15px; font-weight: 600; overflow: hidden;
+  user-select: none;
+}
+.user-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.nav-user-meta { display: flex; flex-direction: column; min-width: 0; }
+.nav-user-name { font-size: 13px; font-weight: 600; color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-user-role { font-size: 11px; color: #8c9bab; margin-top: 1px; }
+.nav-user-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 14px; right: 14px;
+  background: #fff; border: 1px solid #e2e8f0; border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12); padding: 6px; z-index: 200;
+}
+.nav-user-overlay { position: fixed; inset: 0; z-index: 199; background: transparent; }
+.nav-user-menu-item {
+  display: block; width: 100%; padding: 9px 12px; border: none; border-radius: 7px;
+  background: transparent; color: #475569; font-size: 13px; text-align: left; cursor: pointer;
+}
+.nav-user-menu-item:hover { background: #f1f5f9; color: #dc2626; }
 .auth-checking { min-height: 100vh; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 13px; }
 </style>
