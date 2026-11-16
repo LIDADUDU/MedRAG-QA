@@ -1,7 +1,9 @@
 // P1 登录态（S8 底座）：/auth/me 探测 + 登录/登出。Cookie mg_sid 由浏览器自动携带。
+// S8-P6：匿名态感知——allow_anonymous 开时 /auth/me 返回 anonymous 标记，前端放行 QA 页。
 import { ref, computed } from 'vue'
 
 export const user = ref(null)          // {username, role, user_id} | null
+export const isAnonymous = ref(false)  // S8-P6：true = 匿名访客（仅 QA 可用）
 export const authChecked = ref(false)  // 首次 /auth/me 是否已返回
 export const isAdmin = computed(() => !!user.value && user.value.role === 'admin')
 
@@ -9,12 +11,21 @@ export async function fetchMe() {
   try {
     const r = await fetch('/auth/me')
     if (r.ok) {
-      user.value = await r.json()
+      const d = await r.json()
+      if (d.anonymous) {
+        user.value = null
+        isAnonymous.value = true
+      } else {
+        user.value = d
+        isAnonymous.value = false
+      }
     } else {
       user.value = null
+      isAnonymous.value = false
     }
   } catch (e) {
     user.value = null
+    isAnonymous.value = false
   } finally {
     authChecked.value = true
   }
@@ -45,4 +56,5 @@ export async function login(username, password) {
 export async function logout() {
   try { await fetch('/auth/logout', { method: 'POST' }) } catch (e) { /* noop */ }
   user.value = null
+  isAnonymous.value = false
 }

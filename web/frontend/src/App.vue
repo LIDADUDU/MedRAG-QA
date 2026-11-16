@@ -16,13 +16,15 @@ import LoginView from './LoginView.vue'
 import SettingsView from './SettingsView.vue'
 import AccountDialog from './AccountDialog.vue'
 import BrandLogo from './BrandLogo.vue'
-import { user, authChecked, fetchMe, logout, isAdmin } from './auth'
+import { user, authChecked, fetchMe, logout, isAdmin, isAnonymous } from './auth'
 
 const sidebarOpen = ref(false)
 const graphKeyword = ref('')  // 知识图谱独立搜索关键词（解耦出题）
 const sidebarCollapsed = ref(false)
 
 const switchView = (view) => {
+  // S8-P6：匿名态只允许 QA 页
+  if (isAnonymous.value && !user.value && view !== 'qa') return;
   currentView.value = view;
   
   // 切换视图后，等待 DOM 更新完成后初始化对应的图表
@@ -485,8 +487,8 @@ watch(currentView, (newView) => {
 </script>
 
 <template>
-  <LoginView v-if="authChecked && !user" />
-  <div v-else-if="user" class="app-container">
+  <LoginView v-if="authChecked && !user && !isAnonymous" />
+  <div v-else-if="user || isAnonymous" class="app-container">
     <div class="app-header">
       <button class="mobile-menu-btn" @click="sidebarOpen = !sidebarOpen" aria-label="菜单">
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -521,7 +523,7 @@ watch(currentView, (newView) => {
 
           <!-- 主页已移除（出题功能剔除） -->
           
-          <li class="nav-item" :class="{ 
+          <li v-if="!isAnonymous" class="nav-item" :class="{ 
             active: currentView === 'graph',
           }">
             <a href="#" class="nav-link" @click.prevent="switchView('graph')">
@@ -534,7 +536,7 @@ watch(currentView, (newView) => {
             </a>
           </li>
           
-          <li class="nav-item" :class="{ active: currentView === 'library' }">
+          <li v-if="!isAnonymous" class="nav-item" :class="{ active: currentView === 'library' }">
             <a href="#" class="nav-link" @click.prevent="switchView('library')">
               <span class="nav-icon">
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="16" y2="11"/></svg>
@@ -555,8 +557,17 @@ watch(currentView, (newView) => {
           </li>
         </ul>
 
-        <!-- 用户区（侧栏左下角，参考 WorkBuddy/MiMo：头像+名字，菜单留 P3 扩展） -->
-        <div class="nav-user" :class="{ 'user-menu-open': userMenuOpen }">
+        <!-- 用户区（侧栏左下角）；匿名态显示登录入口 -->
+        <div v-if="isAnonymous && !user" class="nav-user">
+          <button class="nav-user-btn" @click="isAnonymous = false" title="登录">
+            <span class="user-avatar" style="background:#2e6edf">🔐</span>
+            <span class="nav-user-meta">
+              <span class="nav-user-name">访客模式</span>
+              <span class="nav-user-role">点击登录</span>
+            </span>
+          </button>
+        </div>
+        <div v-else class="nav-user" :class="{ 'user-menu-open': userMenuOpen }">
           <div v-if="userMenuOpen" class="nav-user-overlay" @click="userMenuOpen = false"></div>
           <button class="nav-user-btn" @click="userMenuOpen = !userMenuOpen" :title="user.username">
             <span class="user-avatar" :style="{ background: avatarColor }">

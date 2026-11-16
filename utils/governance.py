@@ -44,7 +44,8 @@ def _as_int(lo, hi):
 
 ALLOWED_SETTINGS = {
     "ext_enabled": _as_bool,
-    "doc_quota_gl": _as_int(0, 20),
+    "doc_ref_count": _as_int(1, 10),   # S8-P6：参考依据条数（覆盖 per-intent top_k）
+    "doc_quota_gl": _as_int(0, 20),    # 内部保留（LB 不挤占 GL），面板不展示
     "doc_quota_lb": _as_int(0, 20),
     "index_auto_refresh": _as_bool,
     "upload_max_mb": _as_int(1, 500),

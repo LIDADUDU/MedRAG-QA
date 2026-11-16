@@ -185,6 +185,14 @@ class MedicalKnowledgeFetcher:
         """
         focus = str(self._plan_value(plan, 'focus', 'entity') or 'entity')
         top_k = max(1, min(int(self._plan_value(plan, 'top_k', 3) or 3), 30))
+        # S8-P6：面板「参考依据条数」覆盖 per-intent top_k（1~10）
+        try:
+            from .doc_retrieval import effective_settings
+            _ref = effective_settings().get("doc_ref_count")
+            if _ref:
+                top_k = max(1, min(int(_ref), 10))
+        except Exception:  # noqa: BLE001
+            pass
         expand_graph = bool(self._plan_value(plan, 'expand_graph', True))
         threshold = self._plan_value(plan, 'rerank_threshold', None)
         cfg = get_settings()

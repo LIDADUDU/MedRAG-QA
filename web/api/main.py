@@ -141,11 +141,22 @@ async def auth_logout(request: Request):
 
 
 @app.get("/auth/me")
-async def auth_me(user=Depends(authmod.require_user)):
-    out = authmod.sanitize(user)
-    out["ok"] = True
-    out["avatar_url"] = ("/auth/avatar/%d" % user["user_id"]) if user.get("avatar_path") else None
-    return out
+async def auth_me(request: Request):
+    """S8-P6：匿名态感知——allow_anonymous 开时返回匿名标记，前端据此放行 QA 页。"""
+    user = authmod.get_session_user(authmod.get_request_token(request))
+    if user is not None:
+        out = authmod.sanitize(user)
+        out["ok"] = True
+        out["avatar_url"] = ("/auth/avatar/%d" % user["user_id"]) if user.get("avatar_path") else None
+        return out
+    # 未登录：检查匿名模式
+    try:
+        from utils import governance as gov
+        if gov.get_overrides().get("allow_anonymous"):
+            return {"ok": True, "anonymous": True, "allow_anonymous": True}
+    except Exception:  # noqa: BLE001
+        pass
+    raise HTTPException(status_code=401, detail="Not authenticated")
 
 # 初始化知识获取器
 fetcher = MedicalKnowledgeFetcher()
@@ -491,7 +502,7 @@ def get_node_color(category):
     return color_map.get(category, "#64748b")
 
 @app.post("/graph/search")
-async def search_graph(request: GraphSearchRequest, user=Depends(authmod.require_read)):
+async def search_graph(request: GraphSearchRequest, user=Depends(authmod.require_user)):
     try:
         print(f"开始查询关键词: {request.keyword}")
         driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
@@ -659,7 +670,7 @@ def _lib_chunk_view(c):
 
 
 @app.get("/qa/library/docs")
-async def library_docs(user=Depends(authmod.require_read)):
+async def library_docs(user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "docs": []}
     cat = _lib_cache["catalog"]
@@ -668,7 +679,7 @@ async def library_docs(user=Depends(authmod.require_read)):
 
 
 @app.get("/qa/library/docs/{doc_id}")
-async def library_doc_detail(doc_id: str, user=Depends(authmod.require_read)):
+async def library_doc_detail(doc_id: str, user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "chunks": []}
     doc = next((d for d in _lib_cache["catalog"].get("docs", []) if d.get("doc_id") == doc_id), None)
@@ -679,7 +690,7 @@ async def library_doc_detail(doc_id: str, user=Depends(authmod.require_read)):
 
 
 @app.get("/qa/library/search")
-async def library_search(q: str = "", limit: int = 50, user=Depends(authmod.require_read)):
+async def library_search(q: str = "", limit: int = 50, user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "items": []}
     q = (q or "").strip()[:100]

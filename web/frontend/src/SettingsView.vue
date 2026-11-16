@@ -23,13 +23,10 @@
           <h3 class="sec-title">{{ rowsPage.title }}</h3>
           <div class="panel">
             <div v-for="row in rowsPage.rows" :key="row.key"
-                 class="s-row" :class="{ dim: row.needsExt && !extOn }">
+                 class="s-row">
               <div class="s-row-text">
                 <div class="s-row-title">
                   {{ row.title }}
-                  <span class="chip" :class="'src-' + (itemOf(row.key)?.source || 'default')">
-                    {{ srcLabel(itemOf(row.key)?.source) }}
-                  </span>
                   <span v-if="row.readonly" class="chip chip-lock">评测 profile 锁定</span>
                 </div>
                 <div class="s-row-desc">{{ row.desc }}</div>
@@ -45,7 +42,6 @@
                 <template v-else>
                   <span class="num-box">
                     <input type="number" v-model.number="vals[row.key]"
-                           :disabled="row.needsExt && !extOn"
                            @change="saveOne(row.key, vals[row.key])" />
                     <span class="unit">{{ row.unit || '' }}</span>
                   </span>
@@ -225,23 +221,17 @@ const pages = {
   qa: {
     title: '问答与检索',
     rows: [
-      { key: 'ext_enabled', title: '外源资料参与问答',
-        desc: '关闭时仅用知识图谱作答；开启后内置指南与上传文档按配额参与回答' },
-      { key: 'doc_quota_gl', title: '内置指南段配额', unit: '条', needsExt: true,
-        desc: '最终证据中内置指南段数上限（外源资料开启时生效）' },
-      { key: 'doc_quota_lb', title: '上传文档段配额', unit: '条', needsExt: true,
-        desc: '最终证据中上传文档段数上限（0=上传文档不进证据，外源资料开启时生效）' },
-      { key: 'rewrite_enabled', title: '查询改写', readonly: true,
-        desc: '检索前自动扩写查询提高召回（词典归一 + 多变体）' },
-      { key: 'rewrite_llm_enabled', title: 'LLM 查询改写', readonly: true,
-        desc: '用大模型生成贴近指南表述的检索式（失败静默降级）' },
+      { key: 'ext_enabled', title: '回答资料来源',
+        desc: '关闭=仅用知识图谱作答；开启=同时参考内置指南与上传的文档' },
+      { key: 'doc_ref_count', title: '参考依据条数', unit: '条',
+        desc: '答案中最多展示几段参考依据（1~10），修改后立即生效' },
     ],
   },
   lib: {
     title: '文档库',
     rows: [
       { key: 'index_auto_refresh', title: '上传后自动更新索引',
-        desc: '上传成功后自动增量写入检索索引；关闭后需手动重建' },
+        desc: '上传成功后自动写入检索索引；关闭后需手动重建' },
       { key: 'upload_max_mb', title: '单文件上限', unit: 'MB',
         desc: '单个 PDF 上传大小上限' },
     ],
@@ -251,19 +241,13 @@ const pages = {
     rows: [
       { key: 'session_ttl_hours', title: '会话有效期', unit: '小时',
         desc: '登录会话有效时长，超时需重新登录' },
-      { key: 'allow_anonymous', title: '匿名只读访问',
-        desc: '开启后未登录可浏览 / 搜索 / 问答（PDF 原文永不开放）' },
+      { key: 'allow_anonymous', title: '匿名问答',
+        desc: '开启后未登录用户可直接提问（仅限问答），浏览文档库 / 图谱仍需登录' },
     ],
   },
 }
 const rowsPage = computed(() => pages[page.value] || null)
 const itemOf = (key) => settingsItems.value.find((i) => i.key === key)
-const extOn = computed(() => {
-  const it = itemOf('ext_enabled')
-  return it ? !!vals.ext_enabled : false
-})
-
-const srcLabel = (s) => ({ settings: '设置表', yaml: 'YAML', default: '默认', profile: 'profile' }[s] || s || '')
 
 // ---- 设置读写（逐项即时保存）----
 const settingsItems = ref([])

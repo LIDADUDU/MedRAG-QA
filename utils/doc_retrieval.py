@@ -82,6 +82,8 @@ DEFAULTS: Dict[str, Any] = {
     "doc_quota_gl": 3,
     "doc_quota_lb": 0,
     "index_auto_refresh": True,
+    # S8-P6：参考依据条数——覆盖 per-intent top_k，直接控制答案引用条数（1~10）
+    "doc_ref_count": 5,
 }
 
 # S6a 词典归一：命中模式（不区分大小写）→ 追加的规范术语/缩写对照。
@@ -149,11 +151,12 @@ def effective_settings() -> Dict[str, Any]:
         cfg["section_boost_weight"] = max(0.0, float(cfg["section_boost_weight"]))
         cfg["doc_quota_gl"] = max(0, int(cfg["doc_quota_gl"]))
         cfg["doc_quota_lb"] = max(0, int(cfg["doc_quota_lb"]))
+        cfg["doc_ref_count"] = max(1, min(10, int(cfg.get("doc_ref_count") or 5)))
     except (TypeError, ValueError):
         cfg.update({k: DEFAULTS[k] for k in ("doc_candidate_k", "doc_quota_max",
                                              "doc_min_score", "rewrite_max_variants",
                                              "section_boost_weight", "doc_quota_gl",
-                                             "doc_quota_lb")})
+                                             "doc_quota_lb", "doc_ref_count")})
     cfg["enabled"] = bool(cfg.get("enabled"))
     cfg["rewrite_enabled"] = bool(cfg.get("rewrite_enabled"))
     cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
@@ -164,7 +167,7 @@ def effective_settings() -> Dict[str, Any]:
     try:
         from . import governance as gov
         for k, v in gov.get_overrides().items():
-            if k in ("ext_enabled", "doc_quota_gl", "doc_quota_lb", "index_auto_refresh"):
+            if k in ("ext_enabled", "doc_quota_gl", "doc_quota_lb", "index_auto_refresh", "doc_ref_count"):
                 cfg[k] = v
     except Exception:  # noqa: BLE001
         pass
