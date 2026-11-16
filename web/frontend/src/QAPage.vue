@@ -12,7 +12,7 @@
       <div class="qa-welcome" v-if="messages.length <= 1">
         <div class="qa-logo">⚕</div>
         <h2>有什么医学问题可以帮您？</h2>
-        <p>基于医学知识图谱的可信问答 · 严格依据检索知识作答</p>
+        <p>基于医学知识图谱与临床指南的可信问答 · 依据检索证据作答</p>
       </div>
 
       <div v-for="(m, i) in messages" :key="i" class="qa-row" :class="m.role">
@@ -117,7 +117,7 @@
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
         </button>
       </div>
-      <div class="qa-note">⚕ 本系统基于知识图谱检索生成，仅供参考，不构成医疗建议，请遵医嘱</div>
+      <div class="qa-note">⚕ 本系统基于知识图谱与临床指南检索生成，仅供参考，不构成医疗建议，请遵医嘱</div>
     </footer>
   </div>
 </template>
@@ -139,7 +139,7 @@ const newStages = () => STAGES.map((label, i) => ({
 }))
 
 const messages = ref([
-  { role: 'assistant', text: '你好，我是医学问答助手。提问后我会先检索医学知识图谱，再严格依据检索到的知识作答，并给出依据。' }
+  { role: 'assistant', text: '你好，我是医学问答助手。提问后我会检索医学知识图谱与临床指南，并严格依据检索到的证据作答、给出依据。' }
 ])
 
 const pct = (v) => v == null ? '—' : (Number(v) * 100).toFixed(0) + '%'

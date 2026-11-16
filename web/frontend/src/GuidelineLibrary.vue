@@ -216,7 +216,7 @@ async function deleteDoc() {
     <div class="gl-head">
       <div>
         <h2>指南知识库</h2>
-        <p class="gl-sub">按指南 → 页码 → 段落排布 · 共 {{ docs.length }} 篇 / {{ totalChunks }} 段<span v-if="builtAt"> · 构建于 {{ builtAt }}</span></p>
+        <p class="gl-sub">共 {{ docs.length }} 篇 / {{ totalChunks.toLocaleString() }} 段</p>
       </div>
       <div class="gl-search">
         <input v-model="searchQuery" class="mg-input" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
@@ -291,7 +291,7 @@ async function deleteDoc() {
       </section>
     </div>
 
-    <div class="gl-foot">文档库为独立浏览层，与问答检索索引物理隔离；段落由指南 PDF 文本层抽取（非 OCR），点击页码可定位到原 PDF。仅供研究与教学使用，不构成临床诊疗建议。</div>
+    <div class="gl-foot">段落来自指南 PDF 原文，点击页码可查看原页。仅供研究教学，不构成诊疗建议。</div>
   </div>
 </template>
 

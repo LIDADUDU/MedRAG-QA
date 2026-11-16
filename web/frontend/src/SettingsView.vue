@@ -11,8 +11,7 @@
 
       <!-- ============ 系统设置 ============ -->
       <div v-if="tab === 'settings'" class="panel">
-        <p class="hint">优先级：默认值 ← YAML ← 设置表（本页写入）。空设置表 = 系统默认行为，评测口径零漂移。
-          <b>改动 doc_quota / ext_enabled 会影响评测口径</b>，谨慎操作。</p>
+        <p class="hint">设置修改后约 3 秒生效，请谨慎调整。</p>
         <div class="mg-table-scroll">
           <table class="kv-table">
             <thead><tr><th>项</th><th>当前值</th><th>来源</th><th>说明</th></tr></thead>
