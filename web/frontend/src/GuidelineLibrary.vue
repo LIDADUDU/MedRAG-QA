@@ -297,7 +297,7 @@ async function deleteDoc() {
 
 <style scoped>
 .gl-root { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 14px; font-family: var(--mg-font); color: var(--mg-body); }
-.gl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.gl-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
 .gl-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--mg-text); }
 .gl-sub { margin: 0; font-size: 12px; color: var(--mg-muted); }
 .gl-search { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

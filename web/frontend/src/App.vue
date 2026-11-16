@@ -579,6 +579,11 @@ watch(currentView, (newView) => {
       
       <!-- 知识图谱独立视图 -->
       <div v-if="currentView === 'graph'" class="graph-view-container">
+        <!-- 页头：与其他页面统一放在内容区左上角 -->
+        <div class="graph-head mg-page-head">
+          <h2 class="mg-page-title">知识图谱</h2>
+          <div v-if="graphData" class="graph-info">关键词: {{ graphData.query }}</div>
+        </div>
         <!-- 独立搜索框（解耦出题链路） -->
         <div class="graph-search-bar">
           <input
@@ -593,23 +598,8 @@ watch(currentView, (newView) => {
           </button>
           <button v-if="graphData && graphData.nodes && graphData.nodes.length > 0" class="mg-btn mg-btn--quiet clear-btn" @click="clearGraph">清空</button>
         </div>
-        <!-- 图谱区域 -->
-        <div class="card graph-section graph-full">
-          <div class="card-header">
-            <div class="card-title">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <circle cx="12" cy="12" r="4"></circle>
-                <line x1="21.17" y1="8" x2="12" y2="8"></line>
-                <line x1="3.95" y1="6.06" x2="8.54" y2="14"></line>
-                <line x1="10.88" y1="21.94" x2="15.46" y2="14"></line>
-              </svg>
-              <span>知识图谱</span>
-            </div>
-            <div v-if="graphData" class="graph-info">
-              关键词: {{ graphData.query }}
-            </div>
-          </div>
+        <!-- 图谱区域：浅灰底上的白色内容块，不再整页白板 -->
+        <div class="graph-section graph-full">
           <div class="card-content graph-content custom-scrollbar">
             <div v-if="graphLoading" class="skeleton-container skeleton-graph">
               <div class="skeleton-circle"></div>
@@ -927,10 +917,13 @@ html, body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background-color: white;
-  border-radius: 12px;
+  background-color: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius);
+  box-shadow: var(--mg-shadow);
   overflow: hidden;
 }
+.graph-head { margin-bottom: 14px; flex-shrink: 0; }
 
 .card-content {
   flex: 1;
@@ -1049,11 +1042,7 @@ html, body {
   }
 }
 
-/* QA 全页模式：QAPage 显示时清零父容器 padding，让其全屏填充 */
-.main-content:has(.qa-page) {
-  padding: 0 !important;
-  overflow: hidden;
-}
+/* 所有页面统一内容区内边距：标题与卡片左边缘保持同一条线 */
 
 /* 关键词：灰小字（辅助信息，非标题），知识点/图谱两处统一 */
 .related-keywords, .graph-info {

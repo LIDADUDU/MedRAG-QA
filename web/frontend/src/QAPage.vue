@@ -415,13 +415,13 @@ const ask = async () => {
   flex-shrink: 0;
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
-  padding: 14px 24px;
-  background: linear-gradient(180deg, #fff, #f8faff);
+  padding: 0 0 12px;
+  background: transparent;
   border-bottom: 1px solid var(--mg-border);
 }
-.qa-topbar-title { font-size: 17px; font-weight: 600; color: var(--mg-text); }
+.qa-topbar-title { font-size: 18px; font-weight: 600; color: var(--mg-text); line-height: 1.4; }
 .qa-mode {
   padding: 8px 12px;
   border: 1px solid var(--mg-border-strong);
@@ -536,7 +536,7 @@ const ask = async () => {
 .qa-cite-link:hover { color: #1d4ed8; }
 .qa-src-empty { margin-top: 10px; font-size: 12px; color: #94a3b8; }
 
-.qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: #f7f8fa; }
+.qa-composer { flex-shrink: 0; padding: 14px 32px 18px; background: var(--mg-bg); }
 .qa-input-pill {
   display: flex; align-items: center; gap: 10px; background: #fff;
   border: 1.5px solid #dde3ec; border-radius: 26px; padding: 8px 8px 8px 22px;

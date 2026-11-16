@@ -325,10 +325,12 @@ onMounted(loadSettings)
 </script>
 
 <style scoped>
-.settings-view { width: 100%; padding: 20px; max-width: 1100px; margin: 0 auto; }
-.card { background: #fff; border: 1px solid #eaedf0; border-radius: 10px; padding: 18px 20px; }
-.card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 10px; }
-.card-title { font-size: 17px; font-weight: 700; color: #1e293b; }
+.settings-view { width: 100%; height: 100%; overflow-y: auto; padding: 0; margin: 0; }
+/* 页头直接落在浅灰底上，与其他页面标题同一位置；内容面板才是白卡 */
+.card { background: transparent; border: none; border-radius: 0; padding: 0; }
+.card-header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 16px; flex-wrap: wrap; gap: 10px; padding: 0; border: none; background: transparent; }
+.card-title { font-size: 18px; font-weight: 600; color: var(--mg-text); }
+.panel { background: var(--mg-surface); border: 1px solid var(--mg-border); border-radius: var(--mg-radius); box-shadow: var(--mg-shadow); padding: 20px 22px; }
 .tabs { display: flex; gap: 6px; }
 .tab-btn { border: 1px solid #d7dee8; background: #f8fafc; color: #475569; padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .tab-btn.active { background: #2e6edf; border-color: #2e6edf; color: #fff; }
@@ -363,8 +365,9 @@ onMounted(loadSettings)
 
 /* ===== 窄屏：表格转卡片，避免横向挤成一条 */ 
 @media (max-width: 768px) {
-  .settings-view { padding: 12px; }
-  .card { padding: 14px; }
+  .settings-view { padding: 0; }
+  .card { padding: 0; }
+  .panel { padding: 14px; }
   .card-header { align-items: flex-start; gap: 10px; }
   .card-title { font-size: 16px; }
   .tabs { width: 100%; }

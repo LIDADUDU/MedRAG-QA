@@ -84,7 +84,11 @@
   box-shadow: var(--mg-shadow);
 }
 .mg-page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.mg-page-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--mg-text); letter-spacing: 0; }
+.mg-page-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--mg-text); letter-spacing: 0; line-height: 1.4; }
+/* 手机端：顶部蓝条已显示当前页名，隐藏页面内的重复标题（控件保留） */
+@media (max-width: 992px) {
+  .mg-page-title, .qa-topbar-title, .gl-head h2 { display: none !important; }
+}
 .mg-page-sub { margin: 4px 0 0; font-size: 12px; color: var(--mg-muted); line-height: 1.6; }
 .mg-tabs { display: flex; gap: 6px; }
 .mg-tab {
