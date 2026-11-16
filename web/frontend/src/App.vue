@@ -445,7 +445,7 @@ onMounted(() => {
 const userMenuOpen = ref(false)
 const showAccount = ref(false)
 const avatarKey = ref(0)  // 头像上传后强制刷新缓存
-const viewTitle = computed(() => ({ qa: '医学问答', graph: '知识图谱', library: '指南知识库', admin: '系统管理' }[currentView.value] || '医学知识系统'))
+const viewTitle = computed(() => ({ qa: '医学知识问答', graph: '知识图谱', library: '指南知识库', admin: '系统管理' }[currentView.value] || '医学知识问答系统'))
 const avatarSrc = computed(() => {
   const u = user.value
   if (!u || !u.avatar_url) return ''
@@ -503,8 +503,8 @@ watch(currentView, (newView) => {
       <div class="left-navigation" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
         <div class="nav-logo">
           <div class="logo-brand">
-            <BrandLogo :size="28" />
-            <span class="logo-text" v-show="!sidebarCollapsed">医学知识系统</span>
+            <BrandLogo :size="28" glow />
+            <span class="logo-text" v-show="!sidebarCollapsed">医学知识问答系统</span>
           </div>
           <span class="collapse-btn" @click="sidebarCollapsed = !sidebarCollapsed; sidebarOpen = false" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'">{{ sidebarCollapsed ? '»' : '«' }}</span>
         </div>
@@ -515,7 +515,7 @@ watch(currentView, (newView) => {
               <span class="nav-icon">
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="12"/><line x1="11" y1="16" x2="11.01" y2="16"/></svg>
               </span>
-              <span class="nav-text">医学问答</span>
+              <span class="nav-text">医学知识问答</span>
             </a>
           </li>
 
@@ -968,10 +968,18 @@ html, body {
 }
 .logo-brand :deep(.brand-logo-rod) { color: #1e40af; font-size: 26px; }
 .logo-text {
-  font-size: 20px;  /* 增加字体大小 */
-  font-weight: 600;
+  font-size: 17px;  /* 8 字品牌名适配侧栏宽度 */
+  font-weight: 700;
   color: #1e40af;
   white-space: nowrap;
+  animation: mg-logo-glow 4s ease-in-out infinite;
+}
+@keyframes mg-logo-glow {
+  0%, 100% { text-shadow: 0 0 6px rgba(30,64,175,.16), 0 0 18px rgba(30,64,175,.08); }
+  50%      { text-shadow: 0 0 14px rgba(30,64,175,.42), 0 0 32px rgba(46,110,223,.20), 0 0 54px rgba(46,110,223,.10); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .logo-text { animation: none; }
 }
 
 .collapse-btn {

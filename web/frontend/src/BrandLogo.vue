@@ -38,7 +38,7 @@ function onImgError() {
 .brand-logo-rod {
   font-size: var(--bsize);
   line-height: 1;
-  color: #1e293b;
+  color: #1e40af;
 }
 .brand-logo-img {
   width: 100%;
