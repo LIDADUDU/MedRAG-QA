@@ -438,7 +438,7 @@ const ask = async () => {
 .qa-welcome { text-align: center; padding: 70px 20px 50px; }
 .qa-logo { font-size: 56px; margin-bottom: 18px; }
 .qa-welcome h2 { font-size: 25px; color: #1e40af; margin: 0 0 12px; font-weight: 700; }
-.qa-welcome p { color: #7c8798; font-size: 14.5px; margin: 0; }
+.qa-welcome p { color: #2e6edf; font-size: 14.5px; margin: 0; }
 
 .qa-row { display: flex; gap: 14px; margin-bottom: 26px; }
 .qa-row.user { flex-direction: row-reverse; }
