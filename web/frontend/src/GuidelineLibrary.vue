@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { isAdmin } from './auth'
 
 const docs = ref([])
 const totalChunks = ref(0)
@@ -111,16 +112,14 @@ function openDocPdf() {
 }
 
 // ---- S7b：添加新指南（原始二进制上传 + 后台任务轮询） ----
+// P1：X-Library-Token 退役，改 admin 会话鉴权（仅 admin 可见上传/删除）。
 const uploadOpen = ref(false)
 const uploadFile = ref(null)
 const uploadName = ref('')
-const uploadToken = ref('')
 const uploadBusy = ref(false)
 const uploadMsg = ref('')
 const uploadJob = ref(null)
 let pollTimer = null
-
-try { uploadToken.value = sessionStorage.getItem('library_upload_token') || '' } catch (e) { /* noop */ }
 
 function onFileChange(e) {
   uploadFile.value = e.target.files?.[0] || null
@@ -131,17 +130,14 @@ function onFileChange(e) {
 
 async function submitUpload() {
   if (!uploadFile.value) { uploadMsg.value = '请先选择 PDF 文件'; return }
-  if (!uploadToken.value) { uploadMsg.value = '请填写上传令牌'; return }
   uploadBusy.value = true
   uploadJob.value = null
   uploadMsg.value = '正在上传…'
-  try { sessionStorage.setItem('library_upload_token', uploadToken.value) } catch (e) { /* noop */ }
   try {
     const r = await fetch('/qa/library/upload', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
-        'X-Library-Token': uploadToken.value,
         'X-Library-Name': encodeURIComponent(uploadName.value || uploadFile.value.name),
         'X-Library-Filename': encodeURIComponent(uploadFile.value.name)
       },
@@ -192,6 +188,27 @@ async function pollJob(id) {
 
 onMounted(loadDocs)
 onUnmounted(() => clearTimeout(pollTimer))
+
+// ---- P1：admin 软删（立即从浏览/检索过滤，可由管理员 purge 彻底移除） ----
+const deleteBusy = ref(false)
+async function deleteDoc() {
+  const d = selectedDoc.value
+  if (!d) return
+  if (!window.confirm('确定删除《' + (d.guideline || d.doc_id) + '》？\n删除后立即从知识库与检索中隐藏（软删，可恢复）。')) return
+  deleteBusy.value = true
+  try {
+    const r = await fetch('/qa/library/docs/' + encodeURIComponent(d.doc_id), { method: 'DELETE' })
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok || !data.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status))
+    selectedDocId.value = ''
+    detail.value = null
+    await loadDocs()
+  } catch (e) {
+    errorMsg.value = '删除失败：' + e.message
+  } finally {
+    deleteBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -205,20 +222,19 @@ onUnmounted(() => clearTimeout(pollTimer))
         <input v-model="searchQuery" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
         <button :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
         <button v-if="inSearch" class="gl-clear" @click="clearSearch">清除</button>
-        <button class="gl-add" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
+        <button v-if="isAdmin" class="gl-add" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
       </div>
     </div>
 
-    <div v-if="uploadOpen" class="gl-upload">
+    <div v-if="uploadOpen && isAdmin" class="gl-upload">
       <div class="gl-upload-row">
         <input type="file" accept="application/pdf,.pdf" @change="onFileChange" />
         <input v-model="uploadName" class="gl-upload-name" placeholder="指南展示名（留空取文件名）" />
-        <input v-model="uploadToken" type="password" class="gl-upload-token" placeholder="上传令牌" autocomplete="off" />
         <button :disabled="uploadBusy" @click="submitUpload">{{ uploadBusy ? '处理中…' : '上传并入库' }}</button>
       </div>
       <div v-if="uploadMsg" class="gl-upload-msg" :class="{ bad: uploadMsg.indexOf('失败') >= 0 }">{{ uploadMsg }}</div>
       <div v-if="uploadJob" class="gl-upload-job">任务 {{ uploadJob.job_id }} · {{ uploadJob.status }} / {{ uploadJob.stage }}<span v-if="uploadJob.n_chunks"> · {{ uploadJob.n_chunks }} 段</span></div>
-      <div class="gl-upload-note">仅接收带文本层的 PDF（≤ 80 MB）；后台自动切块、页码断言后增量刷新，完成后自动刷新列表。入库只更新浏览索引，<b>不进入问答检索</b>；相同文件按 SHA256 去重。令牌由服务器管理员提供。</div>
+      <div class="gl-upload-note">仅接收带文本层的 PDF（≤ 80 MB）；后台自动切块、页码断言后增量刷新，完成后自动刷新列表。入库只更新浏览索引，<b>不进入问答检索</b>；相同文件按 SHA256 去重。仅管理员可上传。</div>
     </div>
 
     <div v-if="errorMsg" class="gl-error">{{ errorMsg }}</div>
@@ -243,6 +259,7 @@ onUnmounted(() => clearTimeout(pollTimer))
           <div class="gl-col-title">页码目录</div>
           <div v-if="selectedDoc" class="gl-doc-file">
             <button class="gl-linkbtn" @click="openDocPdf">打开完整 PDF</button>
+            <button v-if="isAdmin" class="gl-delbtn" :disabled="deleteBusy" @click="deleteDoc">{{ deleteBusy ? '删除中…' : '删除此指南' }}</button>
           </div>
           <div class="gl-page" :class="{ on: activePage === null }" @click="activePage = null">全部段落 · {{ detail?.chunks?.length || 0 }}</div>
           <div v-for="p in detail?.doc?.pages || []" :key="p.page" class="gl-page" :class="{ on: activePage === p.page }" @click="activePage = p.page">
@@ -307,6 +324,8 @@ onUnmounted(() => clearTimeout(pollTimer))
 .gl-page span { color: #94a3b8; }
 .gl-doc-file { padding: 10px 14px 2px; }
 .gl-linkbtn { border: none; background: none; color: #1e40af; font-size: 12px; text-decoration: underline; cursor: pointer; padding: 0; }
+.gl-delbtn { border: none; background: none; color: #b91c1c; font-size: 12px; text-decoration: underline; cursor: pointer; padding: 0; margin-left: 12px; }
+.gl-delbtn:disabled { opacity: .5; cursor: default; }
 .gl-hint { padding: 10px 14px; font-size: 12px; color: #64748b; line-height: 1.6; }
 .gl-secfilter { margin: 10px 12px; padding: 7px 9px; border: 1px solid #d7dee8; border-radius: 6px; font-size: 12px; outline: none; }
 .gl-chunks { min-width: 0; }

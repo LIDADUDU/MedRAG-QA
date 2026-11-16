@@ -12,6 +12,8 @@ const currentView = ref('qa')  // 默认进入医学问答（剔除出题后 QA 
 // 切换视图的方法
 import QAPage from './QAPage.vue'
 import GuidelineLibrary from './GuidelineLibrary.vue'
+import LoginView from './LoginView.vue'
+import { user, authChecked, fetchMe, logout } from './auth'
 
 const sidebarOpen = ref(false)
 const graphKeyword = ref('')  // 知识图谱独立搜索关键词（解耦出题）
@@ -408,7 +410,12 @@ const exploreGraph = () => {
 // 组件挂载时检查API健康状态
 onMounted(() => {
   checkHealth();
+  fetchMe();
 });
+
+const onLogout = async () => {
+  await logout();
+};
 
 // 监听视图变化，确保在视图DOM更新后图表能正确初始化
 watch(currentView, (newView) => {
@@ -419,12 +426,17 @@ watch(currentView, (newView) => {
 </script>
 
 <template>
-  <div class="app-container">
+  <LoginView v-if="authChecked && !user" />
+  <div v-else-if="user" class="app-container">
     <div class="app-header">
       <button class="mobile-menu-btn" @click="sidebarOpen = !sidebarOpen" aria-label="菜单">
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <div class="logo"></div>
+      <div class="user-bar">
+        <span class="user-name">{{ user.username }}<template v-if="user.role === 'admin'"> · 管理员</template></span>
+        <button class="logout-btn" @click="onLogout">退出</button>
+      </div>
     </div>
     
     <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
@@ -545,6 +557,7 @@ watch(currentView, (newView) => {
       <!-- 知识点独立视图已移除 -->
     </div>
   </div>
+  <div v-else class="auth-checking">正在检查登录状态…</div>
 </template>
 
 <style>
@@ -1152,4 +1165,11 @@ html, body {
 }
 
 /* 知识点视图+主页+搜索Logo 已移除 */
+
+/* P1 登录态 */
+.user-bar { margin-left: auto; display: flex; align-items: center; gap: 10px; padding-right: 6px; }
+.user-name { font-size: 12px; color: #475569; }
+.logout-btn { padding: 5px 12px; border: 1px solid #d7dee8; border-radius: 7px; background: #fff; color: #475569; font-size: 12px; cursor: pointer; }
+.logout-btn:hover { background: #f1f5f9; }
+.auth-checking { min-height: 100vh; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 13px; }
 </style>

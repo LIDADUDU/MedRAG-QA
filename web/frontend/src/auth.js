@@ -1,0 +1,41 @@
+// P1 登录态（S8 底座）：/auth/me 探测 + 登录/登出。Cookie mg_sid 由浏览器自动携带。
+import { ref, computed } from 'vue'
+
+export const user = ref(null)          // {username, role, user_id} | null
+export const authChecked = ref(false)  // 首次 /auth/me 是否已返回
+export const isAdmin = computed(() => !!user.value && user.value.role === 'admin')
+
+export async function fetchMe() {
+  try {
+    const r = await fetch('/auth/me')
+    if (r.ok) {
+      user.value = await r.json()
+    } else {
+      user.value = null
+    }
+  } catch (e) {
+    user.value = null
+  } finally {
+    authChecked.value = true
+  }
+  return user.value
+}
+
+export async function login(username, password) {
+  const r = await fetch('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  })
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok || !data.ok) {
+    throw new Error(data.detail || data.error || ('登录失败 HTTP ' + r.status))
+  }
+  user.value = { username: data.username, role: data.role }
+  return user.value
+}
+
+export async function logout() {
+  try { await fetch('/auth/logout', { method: 'POST' }) } catch (e) { /* noop */ }
+  user.value = null
+}

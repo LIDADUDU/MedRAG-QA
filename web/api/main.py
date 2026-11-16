@@ -1,6 +1,6 @@
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from typing import List, Dict, Optional
 import json
@@ -28,6 +28,10 @@ from utils.generate import MedicalKnowledgeFetcher
 from utils.qa_state import QAState
 from utils.orchestrator import run_qa, STAGE_LABELS
 
+# P1（S8 底座）：登录/会话/角色 + 文档库 SQLite 投影（见 data/eval/system_auth_db_design.md）
+from utils import auth as authmod
+from utils import library_db as libdb
+
 # 忽略 DeprecationWarning
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -44,18 +48,69 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# S5d：指南 PDF 静态服务（引用来源行「点击跳转 PDF 对应页」用）。
-# 挂在 /qa/guidelines 子路径下——前端 http-proxy 的 /qa 前缀匹配直达，
-# 不改 vite.config.js、不重启前端；浏览器 PDF 阅读器认 #page=N 锚点。
-from fastapi.staticfiles import StaticFiles  # noqa: E402
+# S5d：指南 PDF 服务（引用来源行「点击跳转 PDF 对应页」用）。
+# P1 改造：裸 StaticFiles → 登录后 FileResponse，根治公网无鉴权全文下载；
+# 前端 http-proxy 的 /qa 前缀匹配不变、vite.config.js 零改动；浏览器 PDF 阅读器认 #page=N。
 _GL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'guidelines')
-if os.path.isdir(_GL_DIR):
-    app.mount("/qa/guidelines", StaticFiles(directory=_GL_DIR), name="guidelines")
-
-# S7b：上传指南 PDF 的独立静态目录，与 QA 语料 data/guidelines/ 物理隔离。
+# S7b：上传指南 PDF 的独立目录，与 QA 语料 data/guidelines/ 物理隔离。
 _LIB_PDF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data', 'library', 'pdfs')
-if os.path.isdir(_LIB_PDF_DIR):
-    app.mount("/qa/library/pdfs", StaticFiles(directory=_LIB_PDF_DIR), name="library_pdfs")
+
+
+def _serve_pdf(base_dir, filename, user):
+    """鉴权后返回 PDF：路径穿越拦截 + 仅 .pdf。"""
+    name = os.path.basename((filename or "").replace("\\", "/"))
+    if not name or not name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=404, detail="not found")
+    path = os.path.join(base_dir, name)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="not found")
+    return FileResponse(path, media_type="application/pdf",
+                        filename=name, content_disposition_type="inline")
+
+
+@app.get("/qa/guidelines/{filename:path}")
+async def guidelines_pdf(filename: str, user=Depends(authmod.require_user)):
+    return _serve_pdf(_GL_DIR, filename, user)
+
+
+@app.get("/qa/library/pdfs/{filename:path}")
+async def library_pdf(filename: str, user=Depends(authmod.require_user)):
+    return _serve_pdf(_LIB_PDF_DIR, filename, user)
+
+
+# ---------------------------------------------------------------------------
+# P1 登录 / 会话 / 退出（S8 底座）。Cookie: mg_sid（HttpOnly）；脚本可用 Bearer。
+# ---------------------------------------------------------------------------
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/auth/login")
+async def auth_login(req: LoginRequest):
+    user = authmod.authenticate(req.username, req.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="invalid credentials")
+    token = authmod.create_session(user["user_id"])
+    out = {"ok": True, "username": user["username"], "role": user["role"]}
+    resp = JSONResponse(content=out)
+    resp.set_cookie(authmod.COOKIE_NAME, token, httponly=True, samesite="lax",
+                    max_age=authmod.SESSION_TTL_HOURS * 3600, path="/")
+    return resp
+
+
+@app.post("/auth/logout")
+async def auth_logout(request: Request):
+    authmod.destroy_session(authmod.get_request_token(request))
+    resp = JSONResponse(content={"ok": True})
+    resp.delete_cookie(authmod.COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/auth/me")
+async def auth_me(user=Depends(authmod.require_user)):
+    return {"ok": True, "username": user["username"], "role": user["role"],
+            "user_id": user["user_id"]}
 
 # 初始化知识获取器
 fetcher = MedicalKnowledgeFetcher()
@@ -277,7 +332,7 @@ class QARequest(BaseModel):
     user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（P1 已启用，后端消费）
 
 @app.post("/qa")
-async def qa_endpoint(request: QARequest):
+async def qa_endpoint(request: QARequest, user=Depends(authmod.require_user)):
     """QA 问答接口（S4 编排）。
 
     流程：意图中枢 →（非医学短路 | RetrievalAgent → 生成执行器 → ComposerAgent）
@@ -313,7 +368,7 @@ async def qa_endpoint(request: QARequest):
 
 
 @app.post("/qa/stream")
-async def qa_stream_endpoint(request: QARequest):
+async def qa_stream_endpoint(request: QARequest, user=Depends(authmod.require_user)):
     """S5-UI：阶段级 SSE 问答流（①~⑤ 逐阶段点亮，不做 token 级流式）。
 
     与 /qa 共用同一个 run_qa(state, fetcher)：Agent 调用顺序、prompt、
@@ -391,7 +446,7 @@ def get_node_color(category):
     return color_map.get(category, "#64748b")
 
 @app.post("/graph/search")
-async def search_graph(request: GraphSearchRequest):
+async def search_graph(request: GraphSearchRequest, user=Depends(authmod.require_user)):
     try:
         print(f"开始查询关键词: {request.keyword}")
         driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
@@ -505,6 +560,18 @@ _lib_cache = {"stamp": None, "catalog": None, "chunks": [], "by_doc": {}, "error
 
 
 def _lib_load():
+    # P1 双轨：.store_mode=sqlite（默认，库已建）走 SQLite 投影（软删过滤 + JSONL 增量同步）；
+    # 写 "files" 回滚旧 JSONL 直读路径（软删状态丢失，仅应急）。
+    if libdb.store_mode() == "sqlite":
+        try:
+            catalog, chunks, by_doc = libdb.load_catalog_and_chunks()
+            stamp = "sqlite;%d;%d" % (len(chunks), len(catalog.get("docs", [])))
+            _lib_cache.update({"stamp": stamp, "catalog": catalog, "chunks": chunks,
+                               "by_doc": by_doc, "error": None})
+            return True
+        except Exception as e:  # noqa: BLE001 —— 文档库故障绝不影响问答链路
+            _lib_cache["error"] = "%s: %s" % (type(e).__name__, e)
+            return False
     catalog_path = os.path.join(_LIB_DIR, "catalog.json")
     chunks_path = os.path.join(_LIB_DIR, "chunks.jsonl")
     for p in (catalog_path, chunks_path):
@@ -547,7 +614,7 @@ def _lib_chunk_view(c):
 
 
 @app.get("/qa/library/docs")
-async def library_docs():
+async def library_docs(user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "docs": []}
     cat = _lib_cache["catalog"]
@@ -556,7 +623,7 @@ async def library_docs():
 
 
 @app.get("/qa/library/docs/{doc_id}")
-async def library_doc_detail(doc_id: str):
+async def library_doc_detail(doc_id: str, user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "chunks": []}
     doc = next((d for d in _lib_cache["catalog"].get("docs", []) if d.get("doc_id") == doc_id), None)
@@ -567,7 +634,7 @@ async def library_doc_detail(doc_id: str):
 
 
 @app.get("/qa/library/search")
-async def library_search(q: str = "", limit: int = 50):
+async def library_search(q: str = "", limit: int = 50, user=Depends(authmod.require_user)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "items": []}
     q = (q or "").strip()[:100]
@@ -587,24 +654,15 @@ async def library_search(q: str = "", limit: int = 50):
 # ---------------------------------------------------------------------------
 # S7b 二期：单文件上传 → 后台切块 → 独立库增量刷新 → 任务状态查询
 #   * raw binary body + 自定义 header（服务器未装 python-multipart，零新依赖）；
-#   * 令牌读 data/library/upload_token.txt（data/ 被 gitignore，凭据不入库）；
+#   * P1：鉴权走 admin 会话（X-Library-Token 已退役）；
 #   * 全部计算交给独立子进程，uvicorn --reload 与长任务互不干扰；
 #   * 只写 data/library/：不碰 data/docs_gl/、不建 FAISS、不动 /qa 与 qa_log。
 # ---------------------------------------------------------------------------
 _LIB_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 _LIB_JOBS_DIR = os.path.join(_LIB_DIR, "jobs")
 _LIB_UPLOADS_DIR = os.path.join(_LIB_DIR, "uploads")
-_LIB_TOKEN_FILE = os.path.join(_LIB_DIR, "upload_token.txt")
 _LIB_MAX_BYTES = 80 * 1024 * 1024
 _LIB_JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
-def _lib_token():
-    try:
-        with open(_LIB_TOKEN_FILE, "r", encoding="utf-8") as fp:
-            return fp.read().strip()
-    except OSError:
-        return ""
 
 
 def _lib_job_path(job_id):
@@ -623,14 +681,9 @@ def _lib_write_json(path, obj):
 
 
 @app.post("/qa/library/upload")
-async def library_upload(request: Request):
-    """Body = raw PDF bytes. Headers: X-Library-Token / X-Library-Name / X-Library-Filename."""
-    token = _lib_token()
-    if not token:
-        return JSONResponse(status_code=503, content={
-            "ok": False, "error": "upload token not configured on server"})
-    if not hmac.compare_digest(request.headers.get("x-library-token", ""), token):
-        return JSONResponse(status_code=401, content={"ok": False, "error": "invalid upload token"})
+async def library_upload(request: Request, user=Depends(authmod.require_admin)):
+    """Body = raw PDF bytes. Headers: X-Library-Name / X-Library-Filename。
+    P1：X-Library-Token 退役，改为 admin 会话鉴权（S8 拍板 11.16）。"""
 
     name = unquote(request.headers.get("x-library-name", "")).strip()[:120]
     raw_file = unquote(request.headers.get("x-library-filename", ""))
@@ -693,7 +746,7 @@ async def library_upload(request: Request):
 
 
 @app.get("/qa/library/jobs/{job_id}")
-async def library_job(job_id: str):
+async def library_job(job_id: str, user=Depends(authmod.require_user)):
     p = _lib_job_path(job_id)
     if not p or not os.path.isfile(p):
         return JSONResponse(status_code=404, content={"ok": False, "error": "unknown job_id"})
@@ -704,6 +757,33 @@ async def library_job(job_id: str):
         return JSONResponse(status_code=500, content={"ok": False, "error": "job file unreadable: %s" % e})
     data["ok"] = True
     return data
+
+
+@app.delete("/qa/library/docs/{doc_id}")
+async def library_doc_delete(doc_id: str, purge: bool = False,
+                             user=Depends(authmod.require_admin)):
+    """P1 软删（默认）：status=deleted，浏览/检索/引用立即过滤，JSONL 保留可回滚。
+    purge=true：硬删（DB 行 + JSONL 行 + PDF 文件），admin 压缩/彻底移除用。"""
+    if libdb.store_mode() != "sqlite":
+        return JSONResponse(status_code=503, content={
+            "ok": False, "error": "delete requires sqlite store mode"})
+    if purge:
+        f = libdb.hard_delete_doc(doc_id)
+        libdb.purge_doc_from_jsonl(doc_id)
+        if f:
+            p = os.path.join(_LIB_PDF_DIR, os.path.basename(f))
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        _lib_cache["stamp"] = None
+        return {"ok": True, "doc_id": doc_id, "purged": True}
+    if not libdb.soft_delete_doc(doc_id):
+        return JSONResponse(status_code=404, content={
+            "ok": False, "error": "unknown or already deleted doc_id"})
+    _lib_cache["stamp"] = None
+    return {"ok": True, "doc_id": doc_id, "status": "deleted"}
 
 
 # 健康检查端点

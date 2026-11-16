@@ -114,10 +114,60 @@ def ollama_generate(prompt, model="qwen2.5", num_predict=128):
     return (out.get("response") or "").strip()
 
 
+def _qa_cookie(host):
+    """P1：/qa 需要登录态。优先环境变量 MG_EVAL_USER/MG_EVAL_PASS，
+    否则读 data/eval/.eval_credentials（两行：用户名/密码）。失败返回空（将 401）。"""
+    global _QA_COOKIE_CACHE
+    if _QA_COOKIE_CACHE is not None:
+        return _QA_COOKIE_CACHE
+    _QA_COOKIE_CACHE = ""
+    user, pw = os.environ.get("MG_EVAL_USER", ""), os.environ.get("MG_EVAL_PASS", "")
+    if not user:
+        for p in (os.path.join(EVAL_DIR, ".eval_credentials"),
+                  os.path.join(BASE, "data", "admin_bootstrap.txt")):
+            try:
+                with open(p, "r", encoding="utf-8") as fp:
+                    for line in fp:
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[-1] in ("admin", "user"):
+                            user, pw = parts[0], parts[1]
+                            break
+                if user:
+                    break
+            except OSError:
+                continue
+    if not user:
+        return ""
+    base = host.rsplit("/qa", 1)[0]
+    body = json.dumps({"username": user, "password": pw}).encode("utf-8")
+    req = urllib.request.Request(base + "/auth/login", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            sc = r.headers.get("Set-Cookie", "")
+    except Exception:
+        return ""
+    for part in sc.split(";"):
+        part = part.strip()
+        if part.startswith("mg_sid="):
+            _QA_COOKIE_CACHE = part
+            break
+    return _QA_COOKIE_CACHE
+
+
+_QA_COOKIE_CACHE = None
+
+
 def post_qa(question, host, timeout=180):
     body = json.dumps({"question": question, "user_level": "doctor"}).encode("utf-8")
-    req = urllib.request.Request(host, data=body,
-                                headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    ck = _qa_cookie(host)
+    if ck:
+        headers["Cookie"] = ck
+    req = urllib.request.Request(host, data=body, headers=headers)
     t0 = time.time()
     with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.loads(r.read().decode("utf-8"))
