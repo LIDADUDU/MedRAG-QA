@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { login } from './auth'
+import BrandLogo from './BrandLogo.vue'
 
 const username = ref('')
 const password = ref('')
@@ -31,7 +32,7 @@ async function submit() {
 <template>
   <div class="login-wrap">
     <div class="login-card">
-      <div class="login-logo"></div>
+      <div class="login-logo"><BrandLogo :size="52" /></div>
       <h1>医学知识系统</h1>
       <p class="login-sub">请登录后使用问答、知识图谱与指南知识库</p>
       <form @submit.prevent="submit">
@@ -53,7 +54,8 @@ async function submit() {
 <style scoped>
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
 .login-card { width: 360px; background: #fff; border-radius: 14px; padding: 36px 32px 28px; box-shadow: 0 8px 28px rgba(15, 23, 42, .08); text-align: center; }
-.login-logo { width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 12px; background: linear-gradient(135deg, #1e40af, #3b82f6); }
+.login-logo { width: 52px; height: 52px; margin: 0 auto 14px; display: flex; align-items: center; justify-content: center; }
+.login-logo :deep(.brand-logo-rod) { color: #1e40af; }
 h1 { margin: 0 0 6px; font-size: 19px; font-weight: 500; color: #1e293b; }
 .login-sub { margin: 0 0 22px; font-size: 12px; color: #64748b; }
 form { display: flex; flex-direction: column; gap: 14px; text-align: left; }

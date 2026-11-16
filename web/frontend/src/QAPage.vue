@@ -10,7 +10,7 @@
 
     <div class="qa-chat" ref="msgBox">
       <div class="qa-welcome" v-if="messages.length <= 1">
-        <div class="qa-logo">⚕</div>
+        <div class="qa-logo"><BrandLogo :size="56" hero glow /></div>
         <h2>有什么医学问题可以帮您？</h2>
         <p>基于知识图谱与临床指南 . 提供可信的医学知识问答</p>
       </div>
@@ -125,6 +125,7 @@
 <script setup>
 import { ref, nextTick } from 'vue'
 import { renderMarkdown } from './utils/markdown'
+import BrandLogo from './BrandLogo.vue'
 const API_BASE_URL = ''
 const question = ref('')
 const loading = ref(false)
@@ -436,11 +437,7 @@ const ask = async () => {
 
 .qa-chat { flex: 1; overflow-y: auto; padding: 32px 32px 16px; }
 .qa-welcome { text-align: center; padding: 70px 20px 50px; }
-/* 欢迎区发光特效：柔和蓝色光晕缓慢呼吸，三层略错峰 */
-@keyframes mg-glow-logo {
-  0%, 100% { text-shadow: 0 0 6px rgba(30,64,175,.18), 0 0 16px rgba(30,64,175,.10); }
-  50%      { text-shadow: 0 0 14px rgba(30,64,175,.45), 0 0 30px rgba(46,110,223,.22); }
-}
+/* 欢迎区发光特效：柔和蓝色光晕缓慢呼吸（图标发光由 BrandLogo 组件负责） */
 @keyframes mg-glow-title {
   0%, 100% { text-shadow: 0 0 6px rgba(30,64,175,.16), 0 0 18px rgba(30,64,175,.08); }
   50%      { text-shadow: 0 0 14px rgba(30,64,175,.42), 0 0 32px rgba(46,110,223,.20), 0 0 54px rgba(46,110,223,.10); }
@@ -449,11 +446,11 @@ const ask = async () => {
   0%, 100% { text-shadow: 0 0 5px rgba(46,110,223,.10); }
   50%      { text-shadow: 0 0 10px rgba(46,110,223,.28), 0 0 20px rgba(46,110,223,.12); }
 }
-.qa-logo { font-size: 56px; margin-bottom: 18px; animation: mg-glow-logo 4s ease-in-out infinite; }
+.qa-logo { margin-bottom: 18px; }
 .qa-welcome h2 { font-size: 25px; color: #1e40af; margin: 0 0 12px; font-weight: 700; animation: mg-glow-title 4s ease-in-out infinite .3s; }
 .qa-welcome p { color: #2e6edf; font-size: 14.5px; margin: 0; animation: mg-glow-sub 4s ease-in-out infinite .6s; }
 @media (prefers-reduced-motion: reduce) {
-  .qa-logo, .qa-welcome h2, .qa-welcome p { animation: none; }
+  .qa-welcome h2, .qa-welcome p { animation: none; }
 }
 
 .qa-row { display: flex; gap: 14px; margin-bottom: 26px; }
@@ -579,7 +576,7 @@ const ask = async () => {
   .qa-mode { padding: 7px 9px; font-size: 12px; }
   .qa-chat { padding: 14px 12px 8px; }
   .qa-welcome { padding: 26px 12px 22px; }
-  .qa-logo { font-size: 40px; margin-bottom: 10px; }
+  .qa-logo { margin-bottom: 10px; }
   .qa-welcome h2 { font-size: 20px; }
   .qa-welcome p { font-size: 12.5px; }
   .qa-row { gap: 9px; margin-bottom: 18px; }

@@ -13,6 +13,7 @@ from typing import Optional
 
 from utils import auth as authmod
 from utils import governance as gov
+from utils import branding as brand
 
 router = APIRouter()
 
@@ -208,6 +209,49 @@ async def get_avatar(user_id: int, user=Depends(authmod.require_user)):
     media = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
              "webp": "image/webp"}.get(ext.lstrip("."), "application/octet-stream")
     return FileResponse(p, media_type=media)
+
+
+# ---------------------------------------------------------------------------
+# 品牌 Logo（S8 治理扩展）：读取公开（登录页未登录也要显示），上传/删除 admin
+# ---------------------------------------------------------------------------
+@router.get("/qa/brand/logo")
+async def get_brand_logo():
+    """返回自定义 logo 图片；无自定义时 404（前端回退默认蛇杖）。公开无鉴权。"""
+    p = brand.logo_file()
+    if not p:
+        raise HTTPException(status_code=404, detail="no custom logo")
+    ext = os.path.splitext(p)[1].lower().lstrip(".")
+    media = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+             "webp": "image/webp"}.get(ext, "application/octet-stream")
+    return FileResponse(p, media_type=media,
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/qa/brand/logo/info")
+async def get_brand_logo_info():
+    """公开：是否有自定义 logo，供前端三处统一决定显示图片或默认蛇杖。"""
+    return {"ok": True, "custom": brand.has_logo()}
+
+
+@router.post("/qa/admin/brand/logo")
+async def upload_brand_logo(request: Request, user=Depends(authmod.require_admin)):
+    ctype = request.headers.get("content-type", "")
+    body = await request.body()
+    try:
+        rel, ext = brand.save_logo(body, ctype)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    gov.audit("brand.logo_upload", target=rel, detail="ext=%s" % ext,
+              actor=_actor(user), ip=_ip(request))
+    return {"ok": True, "logo_url": "/qa/brand/logo", "custom": True}
+
+
+@router.delete("/qa/admin/brand/logo")
+async def delete_brand_logo(request: Request, user=Depends(authmod.require_admin)):
+    n = brand.delete_logo()
+    gov.audit("brand.logo_reset", target="logo", detail="removed=%d" % n,
+              actor=_actor(user), ip=_ip(request))
+    return {"ok": True, "custom": False, "removed": n}
 
 
 # ---------------------------------------------------------------------------

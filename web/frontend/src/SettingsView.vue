@@ -144,16 +144,40 @@
           </table>
         </div>
       </div>
+
+      <!-- ============ 品牌 Logo ============ -->
+      <div v-if="tab === 'brand'" class="panel">
+        <p class="hint">更换后在侧栏、登录页、问答欢迎区三处同步生效；未上传时使用默认蛇杖图标。支持 PNG / JPG / WebP，不超过 1MB。</p>
+        <div class="brand-panel">
+          <div class="brand-preview">
+            <img v-if="brandCustom" :src="brandLogoUrl + '&t=' + brandPreviewKey" alt="当前 Logo" />
+            <span v-else class="brand-preview-default">⚕</span>
+          </div>
+          <div class="brand-ops">
+            <p class="brand-state">当前：<b>{{ brandCustom ? '自定义 Logo' : '默认蛇杖图标' }}</b></p>
+            <div class="row-actions">
+              <label class="btn mg-btn mg-btn--primary brand-upload">
+                选择图片上传
+                <input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadBrandLogo" />
+              </label>
+              <button class="btn mg-btn" :disabled="!brandCustom" @click="resetBrandLogo">恢复默认蛇杖</button>
+            </div>
+            <span v-if="brandMsg" class="msg" :class="{ err: brandErr }">{{ brandMsg }}</span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, onMounted, watch } from 'vue'
+import { brandCustom, brandLogoUrl, refreshBrand } from './brand'
 
 const tabs = [
   { id: 'settings', label: '系统设置' },
   { id: 'users', label: '用户管理' },
+  { id: 'brand', label: '品牌 Logo' },
   { id: 'audit', label: '审计日志' },
   { id: 'backup', label: '数据备份' },
 ]
@@ -178,6 +202,39 @@ const descs = {
 }
 const srcLabel = (s) => ({ settings: '设置表', yaml: 'YAML', default: '默认', profile: 'profile' }[s] || s)
 const fmtVal = (v) => (typeof v === 'boolean' ? (v ? '开' : '关') : String(v))
+
+// ---- 品牌 Logo ----
+const brandPreviewKey = ref(0)
+const brandMsg = ref(''), brandErr = ref(false)
+async function uploadBrandLogo(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  brandMsg.value = ''; brandErr.value = false
+  try {
+    const r = await fetch('/qa/admin/brand/logo', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.ok) { brandMsg.value = d.error || '上传失败'; brandErr.value = true; return }
+    brandMsg.value = '上传成功，三处已同步生效'
+  } catch (e) { brandMsg.value = '上传失败：' + e.message; brandErr.value = true; return }
+  await refreshBrand()
+  brandPreviewKey.value++
+}
+async function resetBrandLogo() {
+  brandMsg.value = ''; brandErr.value = false
+  try {
+    const r = await fetch('/qa/admin/brand/logo', { method: 'DELETE' })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.ok) { brandMsg.value = d.error || '恢复失败'; brandErr.value = true; return }
+    brandMsg.value = '已恢复默认蛇杖图标'
+  } catch (e) { brandMsg.value = '恢复失败：' + e.message; brandErr.value = true; return }
+  await refreshBrand()
+  brandPreviewKey.value++
+}
 
 // ---- 系统设置 ----
 const settingsItems = ref([])
@@ -317,6 +374,7 @@ function fmtSize(n) {
 watch(tab, (t) => {
   if (t === 'settings') loadSettings()
   else if (t === 'users') loadUsers()
+  else if (t === 'brand') { refreshBrand(); brandPreviewKey.value++ }
   else if (t === 'audit') loadAudit()
   else if (t === 'backup') loadBackups()
 })
@@ -361,6 +419,17 @@ onMounted(loadSettings)
 .msg { font-size: 13px; color: #15803d; }
 .msg.err { color: #dc2626; }
 .ops { white-space: nowrap; display: flex; gap: 4px; }
+
+/* 品牌 Logo 面板 */
+.brand-panel { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; background: #f8fafc; border: 1px solid #e6ebf1; border-radius: 10px; padding: 20px; }
+.brand-preview { width: 88px; height: 88px; border: 1px dashed #cbd5e1; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: #fff; flex-shrink: 0; }
+.brand-preview img { max-width: 72px; max-height: 72px; object-fit: contain; }
+.brand-preview-default { font-size: 52px; color: #1e40af; line-height: 1; }
+.brand-ops { flex: 1; min-width: 220px; }
+.brand-state { margin: 0 0 6px; font-size: 13px; color: #475569; }
+.brand-state b { color: #1e40af; }
+.brand-upload { position: relative; overflow: hidden; cursor: pointer; }
+.brand-upload input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 
 /* ===== 窄屏：表格转卡片，避免横向挤成一条 */ 
 @media (max-width: 768px) {

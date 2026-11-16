@@ -15,6 +15,7 @@ import GuidelineLibrary from './GuidelineLibrary.vue'
 import LoginView from './LoginView.vue'
 import SettingsView from './SettingsView.vue'
 import AccountDialog from './AccountDialog.vue'
+import BrandLogo from './BrandLogo.vue'
 import { user, authChecked, fetchMe, logout, isAdmin } from './auth'
 
 const sidebarOpen = ref(false)
@@ -501,7 +502,10 @@ watch(currentView, (newView) => {
       <!-- 左侧导航栏 -->
       <div class="left-navigation" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
         <div class="nav-logo">
-          <div class="logo-text">医学知识系统</div>
+          <div class="logo-brand">
+            <BrandLogo :size="28" />
+            <span class="logo-text" v-show="!sidebarCollapsed">医学知识系统</span>
+          </div>
           <span class="collapse-btn" @click="sidebarCollapsed = !sidebarCollapsed; sidebarOpen = false" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'">{{ sidebarCollapsed ? '»' : '«' }}</span>
         </div>
         
@@ -956,10 +960,18 @@ html, body {
   border-bottom: 1px solid #eaedf0;
 }
 
+.logo-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.logo-brand :deep(.brand-logo-rod) { color: #1e40af; font-size: 26px; }
 .logo-text {
   font-size: 20px;  /* 增加字体大小 */
   font-weight: 600;
   color: #1e40af;
+  white-space: nowrap;
 }
 
 .collapse-btn {
