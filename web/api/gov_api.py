@@ -139,6 +139,8 @@ async def admin_reset_password(user_id: int, body: ResetPassword, request: Reque
         authmod.set_password(user_id, body.password, clear_flag=False)
     except ValueError as e:
         return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    # 重置即强制下次登录改密（set_password clear_flag=False 不动该标记，须显式置 1）
+    authmod.update_user(user_id, must_change_password=True)
     n = authmod.destroy_user_sessions(user_id)  # 互踢：重置即下线全部会话
     gov.audit("user.reset_password", target=str(user_id),
               detail="kicked_sessions=%d" % n, actor=_actor(user), ip=_ip(request))
@@ -168,10 +170,14 @@ class ChangePassword(BaseModel):
 @router.post("/auth/change-password")
 async def change_password(body: ChangePassword, request: Request,
                           user=Depends(authmod.require_user)):
-    if not authmod.verify_user_password(user["user_id"], body.old_password):
-        gov.audit("user.change_password", target=user["username"], detail="bad old password",
-                  actor=_actor(user), ip=_ip(request))
-        return JSONResponse(status_code=400, content={"ok": False, "error": "old password incorrect"})
+    # 首登强制改密（must_change_password=1）：用户已持初始口令完成登录、会话即凭证，
+    # 弹窗无旧口令输入框，跳过旧口令校验（否则旧码校验必败、改密死锁）。
+    # 普通改密仍强制校验旧口令。
+    if not user.get("must_change_password"):
+        if not authmod.verify_user_password(user["user_id"], body.old_password):
+            gov.audit("user.change_password", target=user["username"], detail="bad old password",
+                      actor=_actor(user), ip=_ip(request))
+            return JSONResponse(status_code=400, content={"ok": False, "error": "old password incorrect"})
     try:
         authmod.set_password(user["user_id"], body.new_password, clear_flag=True)
     except ValueError as e:
