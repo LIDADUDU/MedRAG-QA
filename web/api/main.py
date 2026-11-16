@@ -31,6 +31,9 @@ from utils.orchestrator import run_qa, STAGE_LABELS
 # P1（S8 底座）：登录/会话/角色 + 文档库 SQLite 投影（见 data/eval/system_auth_db_design.md）
 from utils import auth as authmod
 from utils import library_db as libdb
+# P3 治理：设置表/审计/备份（见同设计稿 §5-6）
+from utils import governance as gov
+from web.api.gov_api import router as gov_router
 
 # 忽略 DeprecationWarning
 import warnings
@@ -47,6 +50,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# P3 治理路由：/qa/admin/*（设置/用户/审计/备份）+ /auth/change-password + /auth/avatar
+# 前缀均在 vite proxy 覆盖内（'/qa'、'/auth'），vite.config.js 零改动（11.16 教训）。
+app.include_router(gov_router)
+
+
+@app.on_event("startup")
+async def _p3_gov_startup():
+    """治理表就绪 + 每日至多一次自动备份（守护线程，失败安全不拖垮主服务）。"""
+    try:
+        gov.ensure_gov_schema()
+        gov.start_backup_scheduler()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("P3 governance startup init failed: %s", e)
 
 # S5d：指南 PDF 服务（引用来源行「点击跳转 PDF 对应页」用）。
 # P1 改造：裸 StaticFiles → 登录后 FileResponse，根治公网无鉴权全文下载；
@@ -80,27 +97,42 @@ async def library_pdf(filename: str, user=Depends(authmod.require_user)):
 
 # ---------------------------------------------------------------------------
 # P1 登录 / 会话 / 退出（S8 底座）。Cookie: mg_sid（HttpOnly）；脚本可用 Bearer。
+# P3：登录审计、session_ttl_hours 设置生效、must_change_password 透传。
 # ---------------------------------------------------------------------------
+def _req_ip(request: Request):
+    return request.client.host if request.client else None
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
 
 
 @app.post("/auth/login")
-async def auth_login(req: LoginRequest):
+async def auth_login(req: LoginRequest, request: Request):
     user = authmod.authenticate(req.username, req.password)
     if user is None:
+        gov.audit("auth.login_fail", target=req.username, ip=_req_ip(request))
         raise HTTPException(status_code=401, detail="invalid credentials")
-    token = authmod.create_session(user["user_id"])
-    out = {"ok": True, "username": user["username"], "role": user["role"]}
+    ttl = gov.get_overrides().get("session_ttl_hours", authmod.SESSION_TTL_HOURS)
+    token = authmod.create_session(user["user_id"], ttl_hours=ttl)
+    out = {"ok": True, "username": user["username"], "role": user["role"],
+           "user_id": user["user_id"],
+           "must_change_password": bool(user.get("must_change_password"))}
+    gov.audit("auth.login", target=user["username"], actor=user["username"],
+              ip=_req_ip(request))
     resp = JSONResponse(content=out)
     resp.set_cookie(authmod.COOKIE_NAME, token, httponly=True, samesite="lax",
-                    max_age=authmod.SESSION_TTL_HOURS * 3600, path="/")
+                    max_age=ttl * 3600, path="/")
     return resp
 
 
 @app.post("/auth/logout")
 async def auth_logout(request: Request):
+    user = authmod.get_session_user(authmod.get_request_token(request))
+    if user:
+        gov.audit("auth.logout", target=user["username"], actor=user["username"],
+                  ip=_req_ip(request))
     authmod.destroy_session(authmod.get_request_token(request))
     resp = JSONResponse(content={"ok": True})
     resp.delete_cookie(authmod.COOKIE_NAME, path="/")
@@ -109,8 +141,10 @@ async def auth_logout(request: Request):
 
 @app.get("/auth/me")
 async def auth_me(user=Depends(authmod.require_user)):
-    return {"ok": True, "username": user["username"], "role": user["role"],
-            "user_id": user["user_id"]}
+    out = authmod.sanitize(user)
+    out["ok"] = True
+    out["avatar_url"] = ("/auth/avatar/%d" % user["user_id"]) if user.get("avatar_path") else None
+    return out
 
 # 初始化知识获取器
 fetcher = MedicalKnowledgeFetcher()
@@ -332,7 +366,7 @@ class QARequest(BaseModel):
     user_level: str = "doctor"  # doctor=专业模式 / patient=通俗模式（P1 已启用，后端消费）
 
 @app.post("/qa")
-async def qa_endpoint(request: QARequest, user=Depends(authmod.require_user)):
+async def qa_endpoint(request: QARequest, user=Depends(authmod.require_read)):
     """QA 问答接口（S4 编排）。
 
     流程：意图中枢 →（非医学短路 | RetrievalAgent → 生成执行器 → ComposerAgent）
@@ -368,7 +402,7 @@ async def qa_endpoint(request: QARequest, user=Depends(authmod.require_user)):
 
 
 @app.post("/qa/stream")
-async def qa_stream_endpoint(request: QARequest, user=Depends(authmod.require_user)):
+async def qa_stream_endpoint(request: QARequest, user=Depends(authmod.require_read)):
     """S5-UI：阶段级 SSE 问答流（①~⑤ 逐阶段点亮，不做 token 级流式）。
 
     与 /qa 共用同一个 run_qa(state, fetcher)：Agent 调用顺序、prompt、
@@ -446,7 +480,7 @@ def get_node_color(category):
     return color_map.get(category, "#64748b")
 
 @app.post("/graph/search")
-async def search_graph(request: GraphSearchRequest, user=Depends(authmod.require_user)):
+async def search_graph(request: GraphSearchRequest, user=Depends(authmod.require_read)):
     try:
         print(f"开始查询关键词: {request.keyword}")
         driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
@@ -614,7 +648,7 @@ def _lib_chunk_view(c):
 
 
 @app.get("/qa/library/docs")
-async def library_docs(user=Depends(authmod.require_user)):
+async def library_docs(user=Depends(authmod.require_read)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "docs": []}
     cat = _lib_cache["catalog"]
@@ -623,7 +657,7 @@ async def library_docs(user=Depends(authmod.require_user)):
 
 
 @app.get("/qa/library/docs/{doc_id}")
-async def library_doc_detail(doc_id: str, user=Depends(authmod.require_user)):
+async def library_doc_detail(doc_id: str, user=Depends(authmod.require_read)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "chunks": []}
     doc = next((d for d in _lib_cache["catalog"].get("docs", []) if d.get("doc_id") == doc_id), None)
@@ -634,7 +668,7 @@ async def library_doc_detail(doc_id: str, user=Depends(authmod.require_user)):
 
 
 @app.get("/qa/library/search")
-async def library_search(q: str = "", limit: int = 50, user=Depends(authmod.require_user)):
+async def library_search(q: str = "", limit: int = 50, user=Depends(authmod.require_read)):
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "items": []}
     q = (q or "").strip()[:100]
@@ -696,8 +730,11 @@ async def library_upload(request: Request, user=Depends(authmod.require_admin)):
     body = await request.body()
     if not body:
         return JSONResponse(status_code=400, content={"ok": False, "error": "empty body"})
-    if len(body) > _LIB_MAX_BYTES:
-        return JSONResponse(status_code=413, content={"ok": False, "error": "file exceeds 80 MB"})
+    # P3：upload_max_mb 进设置面板（默认 80）
+    _max_mb = int(gov.get_overrides().get("upload_max_mb", 80))
+    if len(body) > _max_mb * 1024 * 1024:
+        return JSONResponse(status_code=413,
+                            content={"ok": False, "error": "file exceeds %d MB" % _max_mb})
     if body[:5] != b"%PDF-":
         return JSONResponse(status_code=400, content={"ok": False, "error": "not a PDF (magic bytes mismatch)"})
     sha = hashlib.sha256(body).hexdigest()
@@ -740,6 +777,9 @@ async def library_upload(request: Request, user=Depends(authmod.require_admin)):
         _lib_write_json(_lib_job_path(job_id), failed)
         return JSONResponse(status_code=500, content={"ok": False, "error": "failed to start ingest job"})
 
+    gov.audit("library.upload", target=filename,
+              detail="sha=%s bytes=%d job=%s" % (sha, len(body), job_id),
+              actor=user["username"], ip=_req_ip(request))
     return {"ok": True, "job_id": job_id, "status": "queued",
             "sha256": sha, "filename": filename,
             "poll": "/qa/library/jobs/" + job_id}
@@ -778,11 +818,15 @@ async def library_doc_delete(doc_id: str, purge: bool = False,
                 except OSError:
                     pass
         _lib_cache["stamp"] = None
+        gov.audit("library.purge", target=doc_id, actor=user["username"],
+                  ip=_req_ip(request))
         return {"ok": True, "doc_id": doc_id, "purged": True}
     if not libdb.soft_delete_doc(doc_id):
         return JSONResponse(status_code=404, content={
             "ok": False, "error": "unknown or already deleted doc_id"})
     _lib_cache["stamp"] = None
+    gov.audit("library.delete", target=doc_id, actor=user["username"],
+              ip=_req_ip(request))
     return {"ok": True, "doc_id": doc_id, "status": "deleted"}
 
 
@@ -818,6 +862,7 @@ async def library_index_rebuild(user=Depends(authmod.require_admin)):
     except OSError as e:
         return JSONResponse(status_code=500, content={
             "ok": False, "error": "failed to start rebuild: %s" % e})
+    gov.audit("index.rebuild", actor=user["username"], ip=_req_ip(request))
     return {"ok": True, "started": True,
             "poll": "/qa/library/index/status",
             "message": "rebuild running; check status until built_at changes"}

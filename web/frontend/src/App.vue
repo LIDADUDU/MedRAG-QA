@@ -13,7 +13,9 @@ const currentView = ref('qa')  // 默认进入医学问答（剔除出题后 QA 
 import QAPage from './QAPage.vue'
 import GuidelineLibrary from './GuidelineLibrary.vue'
 import LoginView from './LoginView.vue'
-import { user, authChecked, fetchMe, logout } from './auth'
+import SettingsView from './SettingsView.vue'
+import AccountDialog from './AccountDialog.vue'
+import { user, authChecked, fetchMe, logout, isAdmin } from './auth'
 
 const sidebarOpen = ref(false)
 const graphKeyword = ref('')  // 知识图谱独立搜索关键词（解耦出题）
@@ -413,9 +415,16 @@ onMounted(() => {
   fetchMe();
 });
 
-// 用户区（侧栏左下角）：首字头像 + 名字/角色；user.avatar_url 预留自定义头像（P3 设置里换）
+// 用户区（侧栏左下角）：头像 + 名字/角色；P3：avatar_url 真头像 + 账户设置（改密/头像）
 const userMenuOpen = ref(false)
-const viewTitle = computed(() => ({ qa: '医学问答', graph: '知识图谱', library: '指南知识库' }[currentView.value] || '医学知识系统'))
+const showAccount = ref(false)
+const avatarKey = ref(0)  // 头像上传后强制刷新缓存
+const viewTitle = computed(() => ({ qa: '医学问答', graph: '知识图谱', library: '指南知识库', admin: '系统管理' }[currentView.value] || '医学知识系统'))
+const avatarSrc = computed(() => {
+  const u = user.value
+  if (!u || !u.avatar_url) return ''
+  return u.avatar_url + (u.avatar_url.includes('?') ? '&' : '?') + 'v=' + avatarKey.value
+})
 const avatarChar = computed(() => {
   const n = (user.value?.username || '?').trim()
   return n ? n[0].toUpperCase() : '?'
@@ -428,6 +437,14 @@ const avatarColor = computed(() => {
   return palette[h % palette.length]
 })
 
+const openAccount = () => {
+  userMenuOpen.value = false
+  showAccount.value = true
+}
+const onAccountUpdated = async () => {
+  await fetchMe()
+  avatarKey.value++
+}
 const onLogout = async () => {
   userMenuOpen.value = false
   await logout()
@@ -454,6 +471,7 @@ watch(currentView, (newView) => {
     <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
       <QAPage v-if="currentView === 'qa'" />
       <GuidelineLibrary v-if="currentView === 'library'" />
+      <SettingsView v-if="currentView === 'admin'" />
       <!-- QAChat 已移除（QAPage 取代） -->
       <!-- 左侧导航栏 -->
       <div class="left-navigation" :class="{ 'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed }">
@@ -497,6 +515,15 @@ watch(currentView, (newView) => {
           </li>
 
           <!-- 知识点菜单已移除（功能被 QA 依据列表替代） -->
+
+          <li v-if="isAdmin" class="nav-item" :class="{ active: currentView === 'admin' }">
+            <a href="#" class="nav-link" @click.prevent="switchView('admin')">
+              <span class="nav-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </span>
+              <span class="nav-text">系统管理</span>
+            </a>
+          </li>
         </ul>
 
         <!-- 用户区（侧栏左下角，参考 WorkBuddy/MiMo：头像+名字，菜单留 P3 扩展） -->
@@ -504,7 +531,7 @@ watch(currentView, (newView) => {
           <div v-if="userMenuOpen" class="nav-user-overlay" @click="userMenuOpen = false"></div>
           <button class="nav-user-btn" @click="userMenuOpen = !userMenuOpen" :title="user.username">
             <span class="user-avatar" :style="{ background: avatarColor }">
-              <img v-if="user.avatar_url" :src="user.avatar_url" alt="" />
+              <img v-if="avatarSrc" :src="avatarSrc" alt="" />
               <template v-else>{{ avatarChar }}</template>
             </span>
             <span class="nav-user-meta">
@@ -513,6 +540,8 @@ watch(currentView, (newView) => {
             </span>
           </button>
           <div v-if="userMenuOpen" class="nav-user-menu">
+            <button class="nav-user-menu-item" @click="openAccount">账户设置</button>
+            <button v-if="isAdmin" class="nav-user-menu-item" @click="userMenuOpen = false; switchView('admin')">系统管理</button>
             <button class="nav-user-menu-item" @click="onLogout">退出登录</button>
           </div>
         </div>
@@ -588,6 +617,13 @@ watch(currentView, (newView) => {
     </div>
   </div>
   <div v-else class="auth-checking">正在检查登录状态…</div>
+  <!-- P3 账户设置（改密/头像）；must_change_password 时强制弹出不可关 -->
+  <AccountDialog
+    v-if="user && (showAccount || user.must_change_password)"
+    :forced="!!user.must_change_password"
+    @close="showAccount = false"
+    @updated="onAccountUpdated"
+  />
 </template>
 
 <style>

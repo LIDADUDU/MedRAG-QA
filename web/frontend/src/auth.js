@@ -31,7 +31,14 @@ export async function login(username, password) {
   if (!r.ok || !data.ok) {
     throw new Error(data.detail || data.error || ('登录失败 HTTP ' + r.status))
   }
-  user.value = { username: data.username, role: data.role }
+  user.value = {
+    username: data.username,
+    role: data.role,
+    user_id: data.user_id,
+    must_change_password: !!data.must_change_password
+  }
+  // 同步完整档案（avatar_url / must_change_password 以 /auth/me 为准）
+  await fetchMe()
   return user.value
 }
 

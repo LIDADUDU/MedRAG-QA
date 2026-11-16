@@ -155,6 +155,16 @@ def effective_settings() -> Dict[str, Any]:
     cfg["rewrite_enabled"] = bool(cfg.get("rewrite_enabled"))
     cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
     cfg["ext_enabled"] = bool(cfg.get("ext_enabled"))
+    # P3 覆盖层：settings 表（admin 设置面板，DEFAULTS←YAML←settings）。
+    # 仅白名单键可被覆盖；空表 = 零影响（ext off 101 题 hit_chunk 逐题一致硬门槛）。
+    # rewrite_*/enabled/seed 类不进覆盖层（锁评测 profile / 消融保护）。
+    try:
+        from . import governance as gov
+        for k, v in gov.get_overrides().items():
+            if k in ("ext_enabled", "doc_quota_gl", "doc_quota_lb", "index_auto_refresh"):
+                cfg[k] = v
+    except Exception:  # noqa: BLE001
+        pass
     return cfg
 
 
