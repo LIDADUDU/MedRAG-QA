@@ -62,11 +62,14 @@ def _write_ids_atomic(ids, path):
 
 
 def index_auto_refresh():
-    """上传后是否自动增量更新 ext 索引（默认 true，YAML doc_retrieval.index_auto_refresh）。"""
+    """上传后是否自动增量更新 ext 索引（DEFAULTS←YAML←settings 三层覆盖）。
+
+    bug 修复（2026-11-16）：原先只读 routing_config（YAML），绕过 admin 设置表
+    覆盖层导致面板开关不生效；现改读 doc_retrieval.effective_settings()。
+    """
     try:
-        from .routing_config import get_doc_retrieval
-        cfg = get_doc_retrieval() or {}
-        return bool(cfg.get("index_auto_refresh", True))
+        from .doc_retrieval import effective_settings
+        return bool(effective_settings().get("index_auto_refresh", True))
     except Exception:  # noqa: BLE001
         return True
 

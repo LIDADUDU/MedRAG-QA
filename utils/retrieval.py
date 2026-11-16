@@ -24,14 +24,23 @@ def _evidence_brief(evidences: List[str]) -> str:
 
 
 def _doc_fusion(state: QAState, fetcher: Any, meta: Dict[str, Any]) -> None:
-    """S5a：Doc 段落路召回 + 配额/归一化 rerank 融合（仅 enabled=true 时调用）。
+    """S5a：Doc 段落路召回 + 配额/归一化 rerank 融合。
 
+    方案 A（2026-11-16）：ext_enabled=false 时文档路整体不参与——纯知识图谱，
+    traceability 保持 None（13 键响应）；true 时内置指南(GL)+上传文档(LB) 按
+    分组配额参与（doc_quota_lb=0 → 仅 GL）。
     任何异常降级 KG-only 并写入 meta['doc']['error']，绝不影响 /qa 主链路。
     成功时覆盖 state.evidences / state.traceability，并把统计并进 meta['doc']。
     """
     from .doc_retrieval import DocRetriever, effective_settings, fuse_kg_doc
 
     cfg = effective_settings()
+    if not cfg.get("ext_enabled"):
+        # 方案 A：外源资料开关关闭 = 纯知识图谱，文档路不参与（13 键响应）。
+        # 显式写一步轨迹，让开关效果在思考过程里可见。
+        meta["doc"] = {"enabled": False, "skipped": "ext_disabled"}
+        state.step("③ 检索（Doc 路）：外源资料开关关闭，本次仅知识图谱作答。")
+        return  # 方案 A：外源资料开关关闭 = 纯知识图谱，文档路不参与
     top_k = int(meta.get("top_k") or 3)
     try:
         t0 = time.time()
@@ -39,14 +48,12 @@ def _doc_fusion(state: QAState, fetcher: Any, meta: Dict[str, Any]) -> None:
             state.question, fetcher.model, fetcher.tokenizer, fetcher.reranker,
             fetcher.base_dir, top_m=cfg["doc_candidate_k"],
         )
+        # P2 分组配额：GL 保底 / LB 独立，LB 不挤占 GL 配额（方案 A 后恒生效，
+        # 修复旧「GL 配额仅 ext 开时生效」问题——现文档路必走分组融合）
         fuse_kw = dict(
             top_k=top_k, quota_max=cfg["doc_quota_max"], min_score=cfg["doc_min_score"],
+            quota_gl=cfg["doc_quota_gl"], quota_lb=cfg["doc_quota_lb"],
         )
-        if cfg.get("ext_enabled"):
-            # P2 分组配额：仅 ext 开启时启用，GL 保底 / LB 独立；关态参数
-            # 与 S6b 逐字一致（fuse_kg_doc 内 grouped=False 走原路径）
-            fuse_kw["quota_gl"] = cfg["doc_quota_gl"]
-            fuse_kw["quota_lb"] = cfg["doc_quota_lb"]
         texts, trace, fmeta = fuse_kg_doc(
             state.question, list(state.evidences), doc_items, fetcher.reranker,
             **fuse_kw,

@@ -71,7 +71,10 @@ DEFAULTS: Dict[str, Any] = {
     "rewrite_llm_model": "qwen2.5",
     "rewrite_llm_timeout": 12,
     # P2 索引联动（S7c 落地）：ext 并行索引 + 分组配额 + 软删过滤。
-    # ext_enabled=false 时本模块行为与 S6b 逐字一致（基准保护，101 题硬门槛）。
+    # ext_enabled = 「文档资料参与问答」总开关（方案 A，2026-11-16）：
+    #   false = 纯知识图谱（文档路整体不参与，13 键响应）；
+    #   true  = 内置指南(GL)+上传文档(LB) 按 doc_quota_gl/doc_quota_lb 参与，
+    #           doc_quota_lb=0 时等价旧「仅内置指南」评测基准口径（跳过 ext 搜索）。
     "ext_enabled": False,
     "ext_index_path": "data/docs_gl_ext/doc_faiss.index",
     "ext_ids_path": "data/docs_gl_ext/chunk_ids.npy",
@@ -156,7 +159,7 @@ def effective_settings() -> Dict[str, Any]:
     cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
     cfg["ext_enabled"] = bool(cfg.get("ext_enabled"))
     # P3 覆盖层：settings 表（admin 设置面板，DEFAULTS←YAML←settings）。
-    # 仅白名单键可被覆盖；空表 = 零影响（ext off 101 题 hit_chunk 逐题一致硬门槛）。
+    # 仅白名单键可被覆盖；空表 = 零影响（现有 YAML 取值不变）。
     # rewrite_*/enabled/seed 类不进覆盖层（锁评测 profile / 消融保护）。
     try:
         from . import governance as gov
@@ -419,12 +422,18 @@ class DocRetriever:
             m = max(1, min(m, int(self._index.ntotal)))
             from .Embedding import encode_text  # 与 KG 路同一编码器语义
 
-            # P2：ext 并行索引（LB 命名空间）。关/缺文件/故障 → 与 S6b 行为逐字一致。
+            # P2：ext 并行索引（LB 命名空间）。缺文件/故障 → 降级 GL-only（fail-safe）。
+            # 方案 A：quota_lb=0 = 上传文档不进证据 → 跳过 ext 加载与搜索，
+            # 候选集纯 GL（即旧「仅内置指南」评测基准口径）。
             ext_on = bool(cfg.get("ext_enabled"))
-            ext_ready = ext_on and self._ensure_ext_loaded(base_dir)
+            lb_wanted = int(cfg.get("doc_quota_lb") or 0) > 0
+            ext_ready = ext_on and lb_wanted and self._ensure_ext_loaded(base_dir)
             if ext_on:
-                meta["ext"] = {"loaded": ext_ready,
-                               "error": None if ext_ready else self._ext_error}
+                meta["ext"] = {
+                    "loaded": ext_ready,
+                    "skipped": None if lb_wanted else "quota_lb=0",
+                    "error": None if not lb_wanted else (None if ext_ready else self._ext_error),
+                }
 
             # S6a：多变体各自召回 → chunk_id 并集取最高分；rerank 仍用原问
             variants = expand_queries(query_text, cfg)
