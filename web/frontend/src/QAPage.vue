@@ -11,9 +11,8 @@
     <div class="qa-chat" ref="msgBox">
       <div class="qa-welcome" v-if="messages.length <= 1">
         <div class="qa-logo">⚕</div>
-        <h2 class="qa-brand">MedQA</h2>
-        <div class="qa-brand-sub">--KG + GPG RAG</div>
-        <p>基于知识图谱与临床指南的检索增强问答</p>
+        <h2>有什么医学问题可以帮您？</h2>
+        <p>基于知识图谱与临床指南 . 提供可信的医学知识问答</p>
       </div>
 
       <div v-for="(m, i) in messages" :key="i" class="qa-row" :class="m.role">
@@ -439,8 +438,6 @@ const ask = async () => {
 .qa-welcome { text-align: center; padding: 70px 20px 50px; }
 .qa-logo { font-size: 56px; margin-bottom: 18px; }
 .qa-welcome h2 { font-size: 25px; color: #1e293b; margin: 0 0 12px; font-weight: 700; }
-.qa-welcome h2.qa-brand { font-size: 34px; letter-spacing: 1px; margin: 0 0 4px; color: #1e3a8a; }
-.qa-brand-sub { font-size: 15px; font-weight: 600; letter-spacing: 0.5px; color: #1e40af; margin: 0 0 14px; font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
 .qa-welcome p { color: #7c8798; font-size: 14.5px; margin: 0; }
 
 .qa-row { display: flex; gap: 14px; margin-bottom: 26px; }
@@ -568,8 +565,6 @@ const ask = async () => {
   .qa-welcome { padding: 26px 12px 22px; }
   .qa-logo { font-size: 40px; margin-bottom: 10px; }
   .qa-welcome h2 { font-size: 20px; }
-  .qa-welcome h2.qa-brand { font-size: 27px; }
-  .qa-brand-sub { font-size: 12.5px; margin-bottom: 12px; }
   .qa-welcome p { font-size: 12.5px; }
   .qa-row { gap: 9px; margin-bottom: 18px; }
   .qa-avatar { width: 30px; height: 30px; font-size: 12px; }
