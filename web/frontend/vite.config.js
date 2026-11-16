@@ -15,6 +15,7 @@ export default defineConfig({
       '/graph/search': 'http://localhost:8000',
       '/get-knowledge-and-question': 'http://localhost:8000',
       '/qa': 'http://localhost:8000',
+      '/auth': 'http://localhost:8000',
       '/health': 'http://localhost:8000',
     }
   },
