@@ -70,6 +70,15 @@ DEFAULTS: Dict[str, Any] = {
     "rewrite_llm_enabled": False,
     "rewrite_llm_model": "qwen2.5",
     "rewrite_llm_timeout": 12,
+    # P2 索引联动（S7c 落地）：ext 并行索引 + 分组配额 + 软删过滤。
+    # ext_enabled=false 时本模块行为与 S6b 逐字一致（基准保护，101 题硬门槛）。
+    "ext_enabled": False,
+    "ext_index_path": "data/docs_gl_ext/doc_faiss.index",
+    "ext_ids_path": "data/docs_gl_ext/chunk_ids.npy",
+    "ext_chunks_path": "data/docs_gl_ext/chunks.jsonl",
+    "doc_quota_gl": 3,
+    "doc_quota_lb": 0,
+    "index_auto_refresh": True,
 }
 
 # S6a 词典归一：命中模式（不区分大小写）→ 追加的规范术语/缩写对照。
@@ -135,13 +144,17 @@ def effective_settings() -> Dict[str, Any]:
         cfg["doc_min_score"] = float(cfg["doc_min_score"])
         cfg["rewrite_max_variants"] = max(1, int(cfg["rewrite_max_variants"]))
         cfg["section_boost_weight"] = max(0.0, float(cfg["section_boost_weight"]))
+        cfg["doc_quota_gl"] = max(0, int(cfg["doc_quota_gl"]))
+        cfg["doc_quota_lb"] = max(0, int(cfg["doc_quota_lb"]))
     except (TypeError, ValueError):
         cfg.update({k: DEFAULTS[k] for k in ("doc_candidate_k", "doc_quota_max",
                                              "doc_min_score", "rewrite_max_variants",
-                                             "section_boost_weight")})
+                                             "section_boost_weight", "doc_quota_gl",
+                                             "doc_quota_lb")})
     cfg["enabled"] = bool(cfg.get("enabled"))
     cfg["rewrite_enabled"] = bool(cfg.get("rewrite_enabled"))
     cfg["rewrite_llm_enabled"] = bool(cfg.get("rewrite_llm_enabled"))
+    cfg["ext_enabled"] = bool(cfg.get("ext_enabled"))
     return cfg
 
 
@@ -245,6 +258,22 @@ def expand_queries(question: str, cfg: Dict[str, Any]) -> List[str]:
     return out[:max_v]
 
 
+def _live_doc_ids() -> Optional[set]:
+    """P2 过滤集合：docs.status='active' 的 doc_id 白名单（软删/硬删统一立即
+    生效——软删 status 变更、硬删整行消失，都不在 active 集合里）。
+    先增量同步 JSONL 再查，避免新上传尚未入库被误滤。
+    任何故障返回 None = 不过滤（fail-safe，GL 基线零影响）。"""
+    try:
+        from . import library_db as libdb
+        libdb.sync_from_jsonl()
+        with libdb._db() as conn:
+            rows = conn.execute(
+                "SELECT doc_id FROM docs WHERE status='active'").fetchall()
+        return {r["doc_id"] for r in rows}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class DocRetriever:
     """段落库检索器：懒加载独立 FAISS + 段落库，进程内单例。
 
@@ -267,33 +296,100 @@ class DocRetriever:
         self._order: Optional[np.ndarray] = None
         self._chunks: Dict[str, Dict[str, Any]] = {}
         self._load_error: Optional[str] = None
+        self._stamp = None          # GL 三文件 (mtime_ns,size) 戳：变了才重载（P2 热失效）
+        self._failed_stamp = None
+        self._ext_index = None
+        self._ext_order: Optional[np.ndarray] = None
+        self._ext_chunks: Dict[str, Dict[str, Any]] = {}
+        self._ext_error: Optional[str] = None
+        self._ext_stamp = None
+
+    @staticmethod
+    def _files_stamp(paths) -> Optional[tuple]:
+        out = []
+        for p in paths:
+            try:
+                st = os.stat(p)
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                return None
+        return tuple(out)
+
+    @staticmethod
+    def _load_chunks(path) -> Dict[str, Dict[str, Any]]:
+        chunks: Dict[str, Dict[str, Any]] = {}
+        with open(path, "r", encoding="utf-8") as fp:
+            for line in fp:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                chunks[rec["chunk_id"]] = rec
+        return chunks
 
     def _ensure_loaded(self, base_dir: str) -> bool:
+        cfg = effective_settings()
+        paths = [os.path.join(base_dir, cfg[k])
+                 for k in ("index_path", "ids_path", "chunks_path")]
+        stamp = self._files_stamp(paths)
         if self._index is not None:
-            return True
+            if stamp is not None and stamp == self._stamp:
+                return True
+            # 索引文件被更新（如手动重建）→ 丢弃缓存重载
+            self._index = None
+            self._load_error = None
         if self._load_error is not None:
-            return False
+            if stamp is not None and stamp == self._failed_stamp:
+                return False
+            self._load_error = None
         try:
-            cfg = effective_settings()
-            idx = os.path.join(base_dir, cfg["index_path"])
-            ids = os.path.join(base_dir, cfg["ids_path"])
-            chunks_path = os.path.join(base_dir, cfg["chunks_path"])
-            self._index = faiss.read_index(idx)
-            self._order = np.load(ids)
-            chunks: Dict[str, Dict[str, Any]] = {}
-            with open(chunks_path, "r", encoding="utf-8") as fp:
-                for line in fp:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    rec = json.loads(line)
-                    chunks[rec["chunk_id"]] = rec
-            self._chunks = chunks
-            logger.info("doc index loaded: %d vectors / %d chunks", self._index.ntotal, len(chunks))
+            self._index = faiss.read_index(paths[0])
+            self._order = np.load(paths[1])
+            self._chunks = self._load_chunks(paths[2])
+            self._stamp = stamp
+            self._failed_stamp = None
+            logger.info("doc index loaded: %d vectors / %d chunks",
+                        self._index.ntotal, len(self._chunks))
             return True
         except Exception as e:  # noqa: BLE001 —— Doc 路任何故障都不允许影响 /qa
+            self._index = None
             self._load_error = "%s: %s" % (type(e).__name__, e)
+            self._failed_stamp = stamp
             logger.warning("doc index load failed (%s); falling back to KG-only", self._load_error)
+            return False
+
+    def _ensure_ext_loaded(self, base_dir: str) -> bool:
+        """P2：ext 并行索引懒加载 + mtime 失效。缺文件/任何故障 → 只用 GL 路。"""
+        cfg = effective_settings()
+        paths = [os.path.join(base_dir, cfg[k])
+                 for k in ("ext_index_path", "ext_ids_path", "ext_chunks_path")]
+        stamp = self._files_stamp(paths)
+        if self._ext_index is not None:
+            if stamp is not None and stamp == self._ext_stamp:
+                return True
+            self._ext_index = None
+            self._ext_error = None
+        if self._ext_error is not None:
+            if stamp is not None and stamp == self._ext_stamp:
+                return False
+            self._ext_error = None
+        if stamp is None:
+            self._ext_error = "ext index files missing"
+            self._ext_stamp = None
+            return False
+        try:
+            self._ext_index = faiss.read_index(paths[0])
+            self._ext_order = np.load(paths[1])
+            self._ext_chunks = self._load_chunks(paths[2])
+            self._ext_stamp = stamp
+            logger.info("ext index loaded: %d vectors / %d chunks",
+                        self._ext_index.ntotal, len(self._ext_chunks))
+            return True
+        except Exception as e:  # noqa: BLE001
+            self._ext_index = None
+            self._ext_error = "%s: %s" % (type(e).__name__, e)
+            self._ext_stamp = stamp
+            logger.warning("ext index load failed (%s); GL-only", self._ext_error)
             return False
 
     def retrieve(self, query_text: str, model, tokenizer, reranker, base_dir: str,
@@ -312,6 +408,13 @@ class DocRetriever:
             m = int(top_m or cfg["doc_candidate_k"])
             m = max(1, min(m, int(self._index.ntotal)))
             from .Embedding import encode_text  # 与 KG 路同一编码器语义
+
+            # P2：ext 并行索引（LB 命名空间）。关/缺文件/故障 → 与 S6b 行为逐字一致。
+            ext_on = bool(cfg.get("ext_enabled"))
+            ext_ready = ext_on and self._ensure_ext_loaded(base_dir)
+            if ext_on:
+                meta["ext"] = {"loaded": ext_ready,
+                               "error": None if ext_ready else self._ext_error}
 
             # S6a：多变体各自召回 → chunk_id 并集取最高分；rerank 仍用原问
             variants = expand_queries(query_text, cfg)
@@ -332,6 +435,25 @@ class DocRetriever:
                     fs = float(score)
                     if cid not in best or fs > best[cid][0]:
                         best[cid] = (fs, rec)
+                if ext_ready:
+                    me = max(1, min(m, int(self._ext_index.ntotal)))
+                    D, I = self._ext_index.search(q, k=me)
+                    for row, score in zip(I[0], D[0]):
+                        if row < 0:
+                            continue
+                        cid = str(self._ext_order[row])
+                        rec = self._ext_chunks.get(cid)
+                        if not rec:
+                            continue
+                        fs = float(score)
+                        if cid not in best or fs > best[cid][0]:
+                            best[cid] = (fs, rec)
+            # P2 删除过滤：LB 段 doc 须在库内 active（软删/硬删立即生效）；
+            # GL 命名空间不受库管恒放行。live=None（库故障）= 不过滤。
+            live = _live_doc_ids()
+            if live is not None:
+                best = {cid: v for cid, v in best.items()
+                        if not _is_lb(v[1]) or v[1].get("doc_id") in live}
             ordered = sorted(best.items(), key=lambda kv: kv[1][0], reverse=True)
             cap = m * max(1, len(variants))   # rerank 深度随变体数放宽
             cand_ids = [cid for cid, _ in ordered[:cap]]
@@ -346,11 +468,12 @@ class DocRetriever:
             sec_w = cfg.get("section_boost_weight", 0.0)
             for text, logit in scored:
                 s = max(-30.0, min(30.0, float(logit)))
-                rec = self._chunks.get(by_text.get(text, ""), {})
+                rec = self._chunks.get(by_text.get(text, ""), {}) \
+                    or self._ext_chunks.get(by_text.get(text, ""), {})
                 base_score = 1.0 / (1.0 + math.exp(-s))
                 # S6b：章节词面加成（query↔section 二元词组重叠）
                 bonus = _section_bonus(query_text, rec.get("section"), sec_w)
-                items.append({
+                item = {
                     "text": text,
                     "score": min(1.0, base_score + bonus),
                     "chunk_id": by_text.get(text, ""),
@@ -361,7 +484,11 @@ class DocRetriever:
                     "section": rec.get("section"),
                     # S5d：PDF 文件名（data/guidelines/ 下），前端拼跳转链接用
                     "pdf": rec.get("pdf"),
-                })
+                }
+                # P2：pdf_base 仅 ext 开启时透传（关态 traceability 逐字节不变）
+                if ext_on:
+                    item["pdf_base"] = rec.get("pdf_base") or "/qa/guidelines/"
+                items.append(item)
             meta["n_scored"] = len(items)
             meta["score_max"] = round(items[0]["score"], 3) if items else None
             meta["score_min"] = round(items[-1]["score"], 3) if items else None
@@ -391,13 +518,27 @@ def _doc_trace(d: Dict[str, Any]) -> Dict[str, Any]:
         # S5d：点击跳转用；老索引无 pdf 字段时按「指南名.pdf」兜底
         # （data/guidelines/ 六篇文件名与 guideline 展示名一一对应）
         t["pdf"] = d.get("pdf") or (str(d["guideline"]) + ".pdf")
+        # P2：pdf_base 透传（GL=/qa/guidelines/，LB=/qa/library/pdfs/）；
+        # ext 关态 items 不带此键 → traceability 逐字节与 S6b 一致
+        if d.get("pdf_base"):
+            t["pdf_base"] = d["pdf_base"]
     return t
+
+
+def _is_lb(d: Dict[str, Any]) -> bool:
+    """P2 分组配额：LB 命名空间（外源文档库）段落判定。"""
+    return str(d.get("chunk_id") or "").startswith("LB")
 
 
 def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, Any]],
                 reranker, top_k: int, quota_max: int, min_score: float,
+                quota_gl: Optional[int] = None, quota_lb: int = 0,
                 ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
     """配额 + 统一归一化 rerank 融合。
+
+    P2 分组配额（quota_gl 非 None 时启用）：GL 段保底 quota_gl、LB 段独立
+    quota_lb（0=不进最终证据），LB 不挤占 GL 配额——ext off 或 quota_lb=0
+    时输出与 S6b 逐字一致（基准保护）。
 
     返回 (final_texts, traceability, stats)：
       - final_texts 与 S4 约定一致：最高分置于末尾；
@@ -406,7 +547,17 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
     """
     top_k = max(1, int(top_k))
     quota_max = max(0, int(quota_max))
-    doc_picks = [d for d in doc_items if float(d.get("score") or 0.0) >= float(min_score)][:quota_max]
+    grouped = quota_gl is not None
+    if grouped:
+        quota_gl = max(0, int(quota_gl))
+        quota_lb = max(0, int(quota_lb))
+        gl_ok = [d for d in doc_items
+                 if not _is_lb(d) and float(d.get("score") or 0.0) >= float(min_score)][:quota_gl]
+        lb_ok = [d for d in doc_items
+                 if _is_lb(d) and float(d.get("score") or 0.0) >= float(min_score)][:quota_lb]
+        doc_picks = gl_ok + lb_ok
+    else:
+        doc_picks = [d for d in doc_items if float(d.get("score") or 0.0) >= float(min_score)][:quota_max]
     stats: Dict[str, Any] = {
         "n_doc_picks": len(doc_picks),
         "n_doc_in_final": 0,
@@ -437,17 +588,31 @@ def fuse_kg_doc(query_text: str, kg_texts: List[str], doc_items: List[Dict[str, 
             annotated.append({"text": text, "score": s, "path": "doc",
                               "chunk_id": d["chunk_id"], "source": d["source"],
                               "guideline": d.get("guideline"), "page": d.get("page"),
-                              "section": d.get("section"), "pdf": d.get("pdf")})
+                              "section": d.get("section"), "pdf": d.get("pdf"),
+                              "pdf_base": d.get("pdf_base")})
         else:
             annotated.append({"text": text, "score": s, "path": "kg"})
 
     annotated.sort(key=lambda x: x["score"], reverse=True)   # 降序挑选
     selected: List[Dict[str, Any]] = []
     n_doc = 0
+    n_gl = 0
+    n_lb = 0
     for a in annotated:
         if a["path"] == "doc":
-            if n_doc >= quota_max:
-                continue
+            if grouped:
+                # P2 分组终选：GL/LB 各自计数，LB 不挤占 GL 配额
+                if _is_lb(a):
+                    if n_lb >= quota_lb:
+                        continue
+                    n_lb += 1
+                else:
+                    if n_gl >= quota_gl:
+                        continue
+                    n_gl += 1
+            else:
+                if n_doc >= quota_max:
+                    continue
             n_doc += 1
         selected.append(a)
         if len(selected) >= top_k:

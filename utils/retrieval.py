@@ -39,9 +39,17 @@ def _doc_fusion(state: QAState, fetcher: Any, meta: Dict[str, Any]) -> None:
             state.question, fetcher.model, fetcher.tokenizer, fetcher.reranker,
             fetcher.base_dir, top_m=cfg["doc_candidate_k"],
         )
+        fuse_kw = dict(
+            top_k=top_k, quota_max=cfg["doc_quota_max"], min_score=cfg["doc_min_score"],
+        )
+        if cfg.get("ext_enabled"):
+            # P2 分组配额：仅 ext 开启时启用，GL 保底 / LB 独立；关态参数
+            # 与 S6b 逐字一致（fuse_kg_doc 内 grouped=False 走原路径）
+            fuse_kw["quota_gl"] = cfg["doc_quota_gl"]
+            fuse_kw["quota_lb"] = cfg["doc_quota_lb"]
         texts, trace, fmeta = fuse_kg_doc(
             state.question, list(state.evidences), doc_items, fetcher.reranker,
-            top_k=top_k, quota_max=cfg["doc_quota_max"], min_score=cfg["doc_min_score"],
+            **fuse_kw,
         )
         state.evidences = texts
         state.traceability = trace

@@ -237,12 +237,14 @@ const sourceText = (t) => {
   if (doc.indexOf('KNW') === 0 || t.source === 'knowledge.json') return '同源段落库（S5a 测试语料）'
   return '图谱证据 · 暂无原文坐标'
 }
-// S5d：引用点击跳转——后端 /qa/guidelines/ 静态挂载 PDF，#page=N 落到物理页
+// S5d：引用点击跳转——后端静态挂载 PDF，#page=N 落到物理页
+// P2：pdf_base 透传优先（LB 外源文档 → /qa/library/pdfs/），缺省回退 GL 挂载点
 const pdfUrl = (t) => {
   if (!isCitation(t) || t.page == null) return ''
   const pdf = t.pdf || (t.guideline ? t.guideline + '.pdf' : '')
   if (!pdf) return ''
-  return '/qa/guidelines/' + encodeURIComponent(pdf) + '#page=' + t.page
+  const base = t.pdf_base || '/qa/guidelines/'
+  return base + encodeURIComponent(pdf) + '#page=' + t.page
 }
 
 const applyFinal = (msg, data) => {

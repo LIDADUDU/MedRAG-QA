@@ -3,7 +3,10 @@
 """S7b: ingest ONE uploaded PDF into the INDEPENDENT browse library.
 
 Hard constraints (see 11.15 design review / S7a commit 43f7ea0):
-  * never writes data/docs_gl/, never builds FAISS, never touches the QA chain;
+  * never writes data/docs_gl/, never touches the QA chain;
+    (P2 2026-11-16: may append to data/docs_gl_ext/ only -- the parallel LB
+    index -- via utils.library_index.add_doc, gated by index_auto_refresh;
+    the 976-chunk docs_gl baseline and QA FAISS stay byte-identical)
   * reuses build_guideline_index.flow_to_chunks VERBATIM -- DOCS is extended
     only inside this short-lived subprocess, so the chunking rules are exactly
     the same and the 976 baseline chunk_ids (GL01..GL06) are never renumbered;
@@ -15,7 +18,7 @@ Hard constraints (see 11.15 design review / S7a commit 43f7ea0):
 
 Job protocol: writes data/library/jobs/<job_id>.json with
   status: queued | running | succeeded | failed | duplicate
-  stage : validate | chunking | page_assert | merge | done | failed
+  stage : validate | chunking | page_assert | merge | index_add | done | failed
 """
 
 import argparse
@@ -246,9 +249,25 @@ def main():
             fcntl.flock(lockfp, fcntl.LOCK_UN)
             lockfp.close()
 
+        # P2 索引联动：上传成功后自动增量 add（index_auto_refresh=false 时跳过）。
+        # 任何失败只记录进 job，不影响 ingest 成功状态（fail-safe）。
+        set_job(job_id, stage="index_add")
+        idx_info = {"attempted": False}
+        try:
+            if ROOT not in sys.path:
+                sys.path.insert(0, ROOT)
+            from utils import library_index as lidx
+            if lidx.index_auto_refresh():
+                idx_info = {"attempted": True,
+                            "result": lidx.add_doc(doc_id, chunks=chunks)}
+        except Exception as e:  # noqa: BLE001 - index add must never fail ingest
+            idx_info = {"attempted": True,
+                        "error": "%s: %s" % (type(e).__name__, e)}
+
         set_job(job_id, status="succeeded", stage="done", doc_id=doc_id,
                 guideline=name, n_pages=n_pages, n_chunks=len(chunks),
                 page_assert=stats, sha256=sha, finished_at=now(),
+                index_add=idx_info,
                 message="browse index updated; QA FAISS untouched")
         print("INGEST_OK %s %s chunks=%d" % (job_id, doc_id, len(chunks)), flush=True)
     except Exception as e:  # noqa: BLE001 - report every failure through the job file

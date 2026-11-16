@@ -786,6 +786,43 @@ async def library_doc_delete(doc_id: str, purge: bool = False,
     return {"ok": True, "doc_id": doc_id, "status": "deleted"}
 
 
+# ---------------------------------------------------------------------------
+# P2 索引联动（S8）：ext 并行索引状态查询 / 手动重建（admin）
+#   * 只写 data/docs_gl_ext/：docs_gl 五文件（976 基准）与 QA FAISS 永不触碰；
+#   * 重建走独立子进程（与上传同模式），uvicorn --reload 与长任务互不干扰；
+#   * 软删/硬删的检索侧过滤不依赖重建（active 白名单立即生效），
+#     重建只负责清硬删遗留向量 + 补齐 embeddings（免重编码）。
+# ---------------------------------------------------------------------------
+@app.get("/qa/library/index/status")
+async def library_index_status(user=Depends(authmod.require_admin)):
+    try:
+        if _LIB_ROOT not in sys.path:
+            sys.path.insert(0, _LIB_ROOT)
+        from utils import library_index as lidx
+        return {"ok": True, **lidx.status()}
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=500, content={
+            "ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+
+
+@app.post("/qa/library/index/rebuild")
+async def library_index_rebuild(user=Depends(authmod.require_admin)):
+    """后台子进程全量重建 ext 索引（向量优先取库，缺失补编码）。"""
+    log_path = os.path.join(_LIB_JOBS_DIR, ".index_rebuild.log")
+    cmd = [sys.executable, "scripts/build_library_index.py"]
+    try:
+        os.makedirs(_LIB_JOBS_DIR, exist_ok=True)
+        with open(log_path, "wb") as logfp:
+            subprocess.Popen(cmd, cwd=_LIB_ROOT, stdout=logfp,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        return JSONResponse(status_code=500, content={
+            "ok": False, "error": "failed to start rebuild: %s" % e})
+    return {"ok": True, "started": True,
+            "poll": "/qa/library/index/status",
+            "message": "rebuild running; check status until built_at changes"}
+
+
 # 健康检查端点
 @app.get("/health")
 async def health_check():

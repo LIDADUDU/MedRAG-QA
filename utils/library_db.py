@@ -64,6 +64,16 @@ def ensure_schema(conn=None):
             CREATE TABLE IF NOT EXISTS sync_state(
                 k TEXT PRIMARY KEY, v TEXT
             );
+            CREATE TABLE IF NOT EXISTS embeddings(
+                chunk_id TEXT PRIMARY KEY,
+                doc_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_emb_doc ON embeddings(doc_id);
+            CREATE TABLE IF NOT EXISTS index_meta(
+                k TEXT PRIMARY KEY, v TEXT
+            );
             """
         )
         conn.commit()
@@ -202,9 +212,66 @@ def hard_delete_doc(doc_id):
         row = conn.execute("SELECT file FROM docs WHERE doc_id=?", (doc_id,)).fetchone()
         conn.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,))
         conn.execute("DELETE FROM docs WHERE doc_id=?", (doc_id,))
+        conn.execute("DELETE FROM embeddings WHERE doc_id=?", (doc_id,))
         conn.commit()
     _cache["stamp"] = None  # 强制下次重载
     return None if row is None else row["file"]
+
+
+def deleted_doc_ids():
+    """软删 doc_id 集合（P2：检索侧过滤，删除立即生效）。fail-safe 返回空集。"""
+    try:
+        ensure_schema()
+        with _db() as conn:
+            rows = conn.execute(
+                "SELECT doc_id FROM docs WHERE status='deleted'").fetchall()
+        return {r["doc_id"] for r in rows}
+    except Exception:  # noqa: BLE001 —— 检索路绝不因库层故障中断
+        return set()
+
+
+def upsert_embeddings(rows):
+    """rows: [(chunk_id, doc_id, dim, vec_bytes)]，向量 float32 原始字节。"""
+    ensure_schema()
+    with _db() as conn:
+        conn.executemany(
+            "INSERT INTO embeddings(chunk_id,doc_id,dim,vec) VALUES(?,?,?,?) "
+            "ON CONFLICT(chunk_id) DO UPDATE SET doc_id=excluded.doc_id,"
+            "dim=excluded.dim, vec=excluded.vec", rows)
+        conn.commit()
+
+
+def get_embeddings(chunk_ids=None):
+    """{chunk_id: bytes}；chunk_ids=None 取全量。"""
+    ensure_schema()
+    with _db() as conn:
+        if chunk_ids is None:
+            rows = conn.execute("SELECT chunk_id,vec FROM embeddings").fetchall()
+        else:
+            rows = []
+            for i in range(0, len(chunk_ids), 500):
+                part = list(chunk_ids)[i:i + 500]
+                q = ",".join("?" * len(part))
+                rows.extend(conn.execute(
+                    "SELECT chunk_id,vec FROM embeddings WHERE chunk_id IN (%s)" % q,
+                    part).fetchall())
+    return {r["chunk_id"]: r["vec"] for r in rows}
+
+
+def set_index_meta(k, v):
+    ensure_schema()
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO index_meta(k,v) VALUES(?,?) "
+            "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+        conn.commit()
+
+
+def get_index_meta():
+    ensure_schema()
+    with _db() as conn:
+        rows = conn.execute("SELECT k,v FROM index_meta").fetchall()
+    return {r["k"]: r["v"] for r in rows}
 
 
 def purge_doc_from_jsonl(doc_id):
