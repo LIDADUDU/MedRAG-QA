@@ -1,0 +1,130 @@
+/* 全站统一设计令牌与基础控件（各页面共用，避免每页各写一套） */
+:root {
+  --mg-primary: #1e40af;
+  --mg-primary-2: #2e6edf;
+  --mg-primary-soft: #eef4ff;
+  --mg-bg: #f5f7fb;
+  --mg-surface: #ffffff;
+  --mg-text: #1e293b;
+  --mg-body: #334155;
+  --mg-muted: #64748b;
+  --mg-faint: #94a3b8;
+  --mg-border: #e5eaf2;
+  --mg-border-strong: #d7dee8;
+  --mg-radius: 14px;
+  --mg-radius-sm: 8px;
+  --mg-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+  --mg-shadow-lg: 0 18px 50px rgba(15, 23, 42, 0.14);
+  --mg-header-h: 56px;
+  --mg-sidebar-w: 260px;
+  --mg-font: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+/* 按钮：问答/图谱/文档库/管理页统一 */
+.mg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 15px;
+  border: 1px solid var(--mg-border-strong);
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface);
+  color: var(--mg-body);
+  font-family: var(--mg-font);
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.18s, border-color 0.18s, box-shadow 0.18s;
+  white-space: nowrap;
+}
+.mg-btn:hover:not(:disabled) { background: #f6f8fc; border-color: #b9cbe8; }
+.mg-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.mg-btn--primary {
+  background: var(--mg-primary);
+  border-color: var(--mg-primary);
+  color: #fff;
+}
+.mg-btn--primary:hover:not(:disabled) { background: #1b3896; border-color: #1b3896; }
+.mg-btn--quiet {
+  background: var(--mg-primary-soft);
+  border-color: #cbdcf7;
+  color: var(--mg-primary);
+}
+.mg-btn--quiet:hover:not(:disabled) { background: #e2ecff; }
+.mg-btn--danger { color: #b91c1c; border-color: #fecaca; }
+.mg-btn--tiny { padding: 4px 9px; font-size: 12px; }
+
+/* 输入 / 选择框：所有页面同一套边框与聚焦态 */
+.mg-input,
+.mg-select {
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--mg-border-strong);
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface);
+  color: var(--mg-body);
+  font-family: var(--mg-font);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+.mg-input:focus,
+.mg-select:focus {
+  border-color: var(--mg-primary-2);
+  box-shadow: 0 0 0 3px rgba(46, 110, 223, 0.12);
+}
+.mg-input::placeholder { color: var(--mg-faint); }
+
+/* 面板与页头：图谱、文档库、管理页共用 */
+.mg-panel {
+  background: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius);
+  box-shadow: var(--mg-shadow);
+}
+.mg-page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.mg-page-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--mg-text); letter-spacing: 0; }
+.mg-page-sub { margin: 4px 0 0; font-size: 12px; color: var(--mg-muted); line-height: 1.6; }
+.mg-tabs { display: flex; gap: 6px; }
+.mg-tab {
+  border: 1px solid var(--mg-border-strong);
+  background: #f8fafc;
+  color: var(--mg-muted);
+  padding: 6px 14px;
+  border-radius: var(--mg-radius-sm);
+  font-family: var(--mg-font);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mg-tab.active { background: var(--mg-primary-2); border-color: var(--mg-primary-2); color: #fff; }
+.mg-table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+/* 回答正文的轻量 Markdown 排版（仅展示，文本已转义） */
+.md-body { font-size: 14.5px; line-height: 1.85; color: var(--mg-text); }
+.md-body p { margin: 0 0 10px; }
+.md-body p:last-child { margin-bottom: 0; }
+.md-body h3, .md-body h4, .md-body h5, .md-body h6 {
+  margin: 14px 0 7px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--mg-primary);
+}
+.md-body h3:first-child, .md-body h4:first-child { margin-top: 0; }
+.md-body ol, .md-body ul { margin: 6px 0 12px; padding-left: 22px; }
+.md-body li { margin: 3px 0; padding-left: 2px; }
+.md-body strong { font-weight: 600; color: var(--mg-text); }
+.md-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+@media (max-width: 768px) {
+  .mg-tabs { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+  .mg-input, .mg-select, .mg-btn { font-size: 16px; } /* 避免 iOS 聚焦自动放大 */
+  .mg-btn--tiny { font-size: 12px; }
+}

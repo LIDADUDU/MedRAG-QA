@@ -219,10 +219,10 @@ async function deleteDoc() {
         <p class="gl-sub">按指南 → 页码 → 段落排布 · 共 {{ docs.length }} 篇 / {{ totalChunks }} 段<span v-if="builtAt"> · 构建于 {{ builtAt }}</span></p>
       </div>
       <div class="gl-search">
-        <input v-model="searchQuery" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
-        <button :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
-        <button v-if="inSearch" class="gl-clear" @click="clearSearch">清除</button>
-        <button v-if="isAdmin" class="gl-add" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
+        <input v-model="searchQuery" class="mg-input" placeholder="跨库检索段落原文，如：二甲双胍、血压目标…" @keyup.enter="runSearch" />
+        <button class="mg-btn mg-btn--primary" :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
+        <button v-if="inSearch" class="mg-btn" @click="clearSearch">清除</button>
+        <button v-if="isAdmin" class="mg-btn mg-btn--quiet" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
       </div>
     </div>
 
@@ -230,7 +230,7 @@ async function deleteDoc() {
       <div class="gl-upload-row">
         <input type="file" accept="application/pdf,.pdf" @change="onFileChange" />
         <input v-model="uploadName" class="gl-upload-name" placeholder="指南展示名（留空取文件名）" />
-        <button :disabled="uploadBusy" @click="submitUpload">{{ uploadBusy ? '处理中…' : '上传并入库' }}</button>
+        <button class="mg-btn mg-btn--primary" :disabled="uploadBusy" @click="submitUpload">{{ uploadBusy ? '处理中…' : '上传并入库' }}</button>
       </div>
       <div v-if="uploadMsg" class="gl-upload-msg" :class="{ bad: uploadMsg.indexOf('失败') >= 0 }">{{ uploadMsg }}</div>
       <div v-if="uploadJob" class="gl-upload-job">任务 {{ uploadJob.job_id }} · {{ uploadJob.status }} / {{ uploadJob.stage }}<span v-if="uploadJob.n_chunks"> · {{ uploadJob.n_chunks }} 段</span></div>
@@ -296,21 +296,18 @@ async function deleteDoc() {
 </template>
 
 <style scoped>
-.gl-root { height: calc(100vh - 120px); min-height: 560px; display: flex; flex-direction: column; gap: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2937; }
+.gl-root { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 14px; font-family: var(--mg-font); color: var(--mg-body); }
 .gl-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-.gl-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 500; color: #1e40af; }
-.gl-sub { margin: 0; font-size: 12px; color: #64748b; }
-.gl-search { display: flex; gap: 8px; align-items: center; }
-.gl-search input { width: 320px; padding: 9px 12px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 13px; outline: none; background: #fff; }
-.gl-search input:focus { border-color: #1e40af; }
-.gl-search button { padding: 9px 16px; border: none; border-radius: 8px; background: #1e40af; color: #fff; font-size: 13px; cursor: pointer; }
-.gl-search button:disabled { opacity: .6; cursor: default; }
+.gl-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--mg-text); }
+.gl-sub { margin: 0; font-size: 12px; color: var(--mg-muted); }
+.gl-search { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gl-search input { width: 320px; }
 .gl-search .gl-clear { background: #eef2f7; color: #475569; }
 .gl-error { padding: 10px 14px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
 .gl-loading { padding: 20px; color: #64748b; font-size: 13px; }
 .gl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 200px minmax(0, 1fr); gap: 14px; }
-.gl-col { background: #fff; border: 1px solid #e6ebf1; border-radius: 12px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.gl-col-title { padding: 12px 14px; font-size: 13px; font-weight: 500; color: #1e40af; border-bottom: 1px solid #eef2f7; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+.gl-col { background: var(--mg-surface); border: 1px solid var(--mg-border); border-radius: var(--mg-radius); box-shadow: var(--mg-shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.gl-col-title { padding: 12px 14px; font-size: 13px; font-weight: 600; color: var(--mg-primary); border-bottom: 1px solid var(--mg-border); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
 .gl-count { font-size: 12px; font-weight: 400; color: #94a3b8; }
 .gl-docs, .gl-pages { overflow-y: auto; }
 .gl-doc { padding: 11px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
@@ -354,4 +351,38 @@ async function deleteDoc() {
 .gl-upload-job { font-size: 11px; color: #64748b; font-family: ui-monospace, Consolas, monospace; }
 .gl-upload-note { font-size: 11px; color: #64748b; line-height: 1.6; }
 @media (max-width: 1200px) { .gl-grid { grid-template-columns: 220px minmax(0, 1fr); } .gl-pages { display: none; } .gl-search input { width: 220px; } }
+@media (max-width: 768px) {
+  .gl-root { height: auto; min-height: 100%; gap: 12px; }
+  .gl-head { align-items: stretch; }
+  .gl-search { width: 100%; }
+  .gl-search input { flex: 1 1 100%; width: 100%; }
+  .gl-search button { flex: 1; }
+  .gl-upload-row { flex-direction: column; align-items: stretch; }
+  .gl-upload-row input[type=file], .gl-upload-name { max-width: 100%; width: 100%; }
+  /* 三栏改为：指南横滑条 → 页码横滑条 → 段落全文 */
+  .gl-grid { display: flex; flex-direction: column; gap: 10px; flex: none; }
+  .gl-docs, .gl-pages {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .gl-docs .gl-col-title, .gl-pages .gl-col-title {
+    border-bottom: none; border-right: 1px solid var(--mg-border);
+    white-space: nowrap; flex: 0 0 auto;
+  }
+  .gl-doc { flex: 0 0 auto; min-width: 160px; border-bottom: none; border-right: 1px solid #f1f5f9; }
+  .gl-doc.on { border-left: none; border-bottom: 3px solid var(--mg-primary); padding-left: 14px; }
+  .gl-pages .gl-doc-file { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 10px 12px; white-space: nowrap; }
+  .gl-delbtn { margin-left: 0; }
+  .gl-page { flex: 0 0 auto; white-space: nowrap; gap: 8px; align-items: center; border-right: 1px solid #f1f5f9; }
+  .gl-hint { flex: 0 0 auto; max-width: 220px; }
+  .gl-secfilter { flex: 0 0 auto; width: 180px; margin: 8px 10px; }
+  .gl-chunks { min-height: 420px; }
+  .gl-scroll { overflow: visible; padding-bottom: 6px; }
+  .gl-chunk { margin: 10px 10px 0; }
+  .gl-foot { line-height: 1.7; }
+}
 </style>

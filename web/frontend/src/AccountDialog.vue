@@ -17,7 +17,7 @@
           <div class="avatar-ops">
             <input ref="fileEl" type="file" accept="image/png,image/jpeg,image/webp" @change="onPick" />
             <div class="hint">支持 png / jpeg / webp，≤1MB</div>
-            <button class="btn primary" :disabled="!picked || uploading" @click="uploadAvatar">
+            <button class="btn mg-btn mg-btn--primary" :disabled="!picked || uploading" @click="uploadAvatar">
               {{ uploading ? '上传中…' : '上传头像' }}</button>
           </div>
         </div>
@@ -38,8 +38,8 @@
 
       <div v-if="msg" class="msg" :class="{ err }">{{ msg }}</div>
       <div class="dlg-footer">
-        <button v-if="!forced" class="btn" @click="$emit('close')">取消</button>
-        <button class="btn primary" :disabled="saving" @click="changePw">
+        <button v-if="!forced" class="btn mg-btn" @click="$emit('close')">取消</button>
+        <button class="btn mg-btn mg-btn--primary" :disabled="saving" @click="changePw">
           {{ saving ? '提交中…' : (forced ? '修改并进入系统' : '修改密码') }}</button>
       </div>
       <div class="hint foot-hint">修改密码后，其他设备上的登录会话将自动失效（会话互踢）。</div>
@@ -137,7 +137,7 @@ onMounted(() => {
 .avatar-ops { display: flex; flex-direction: column; gap: 6px; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #475569; }
-.form input { padding: 8px 10px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 13px; }
+.form input { padding: 8px 10px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 16px; }
 .hint { font-size: 12px; color: #94a3b8; }
 .foot-hint { margin-top: 10px; }
 .msg { font-size: 13px; color: #15803d; margin: 8px 0; }
@@ -146,4 +146,9 @@ onMounted(() => {
 .btn { border: 1px solid #d7dee8; background: #fff; color: #334155; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .btn.primary { background: #2e6edf; border-color: #2e6edf; color: #fff; }
 .btn.primary:disabled { opacity: .6; cursor: default; }
+@media (max-width: 768px) {
+  .dlg { width: 100%; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 18px; }
+  .avatar-row { flex-wrap: wrap; }
+  .avatar-ops input[type=file] { max-width: 100%; }
+}
 </style>

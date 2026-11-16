@@ -89,7 +89,8 @@
             </div>
           </details>
 
-          <div v-if="m.text" class="qa-text">{{ m.text }}</div>
+          <div v-if="m.role === 'assistant' && m.text" class="qa-text md-body" v-html="renderMarkdown(m.text)"></div>
+          <div v-else-if="m.text" class="qa-text">{{ m.text }}</div>
           <div v-else-if="m.role === 'assistant' && m.stages && !m.error" class="qa-text qa-thinking">正在处理…</div>
           <div v-if="m.error" class="qa-error">{{ m.error }}</div>
 
@@ -123,6 +124,7 @@
 
 <script setup>
 import { ref, nextTick } from 'vue'
+import { renderMarkdown } from './utils/markdown'
 const API_BASE_URL = ''
 const question = ref('')
 const loading = ref(false)
@@ -403,32 +405,34 @@ const ask = async () => {
 
 <style scoped>
 .qa-page {
-  height: calc(100vh - 70px);
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #f7f8fa;
+  background: var(--mg-bg);
 }
 .qa-topbar {
   flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 16px 32px;
-  background: #fff;
-  border-bottom: 1px solid #e5e9f0;
+  gap: 12px;
+  padding: 14px 24px;
+  background: linear-gradient(180deg, #fff, #f8faff);
+  border-bottom: 1px solid var(--mg-border);
 }
-.qa-topbar-title { font-size: 19px; font-weight: 700; color: #1e40af; }
+.qa-topbar-title { font-size: 17px; font-weight: 600; color: var(--mg-text); }
 .qa-mode {
-  padding: 8px 14px;
-  border: 1px solid #dde3ec;
-  border-radius: 10px;
-  background: #f7f9fc;
-  color: #475569;
+  padding: 8px 12px;
+  border: 1px solid var(--mg-border-strong);
+  border-radius: var(--mg-radius-sm);
+  background: var(--mg-surface);
+  color: var(--mg-body);
   font-size: 13px;
   outline: none;
   cursor: pointer;
 }
-.qa-mode:focus { border-color: #1e40af; }
+.qa-mode:focus { border-color: var(--mg-primary-2); box-shadow: 0 0 0 3px rgba(46, 110, 223, 0.12); }
 
 .qa-chat { flex: 1; overflow-y: auto; padding: 32px 32px 16px; }
 .qa-welcome { text-align: center; padding: 70px 20px 50px; }
@@ -453,8 +457,10 @@ const ask = async () => {
   white-space: pre-wrap; word-break: break-word; text-align: left; display: inline-block;
 }
 .qa-row.assistant .qa-text {
-  background: #fff; color: #1e293b; border-top-left-radius: 4px;
-  box-shadow: 0 2px 12px rgba(30, 64, 175, 0.06);
+  display: block;
+  white-space: normal;
+  background: var(--mg-surface); color: var(--mg-text); border-top-left-radius: 4px;
+  box-shadow: var(--mg-shadow);
 }
 .qa-row.user .qa-text { background: #1e40af; color: #fff; border-top-right-radius: 4px; }
 .qa-thinking { color: #64748b; animation: qaPulse 1.4s ease-in-out infinite; }
@@ -551,12 +557,20 @@ const ask = async () => {
 .qa-send:disabled { background: #b0bec5; cursor: not-allowed; }
 .qa-note { margin-top: 10px; text-align: center; font-size: 11.5px; color: #b0bec5; }
 
-@media (max-width: 992px) { .qa-page { height: calc(100vh - 56px); } }
 @media (max-width: 768px) {
-  .qa-topbar { padding: 14px 16px; }
-  .qa-topbar-title { font-size: 17px; }
-  .qa-chat { padding: 18px 14px 10px; }
-  .qa-col { max-width: 88%; }
-  .qa-composer { padding: 10px 14px 14px; }
+  .qa-topbar { padding: 10px 14px; }
+  .qa-topbar-title { font-size: 15px; }
+  .qa-mode { padding: 7px 9px; font-size: 12px; }
+  .qa-chat { padding: 14px 12px 8px; }
+  .qa-welcome { padding: 26px 12px 22px; }
+  .qa-logo { font-size: 40px; margin-bottom: 10px; }
+  .qa-welcome h2 { font-size: 20px; }
+  .qa-welcome p { font-size: 12.5px; }
+  .qa-row { gap: 9px; margin-bottom: 18px; }
+  .qa-avatar { width: 30px; height: 30px; font-size: 12px; }
+  .qa-col { max-width: calc(100% - 40px); }
+  .qa-text { padding: 12px 14px; font-size: 14px; line-height: 1.75; }
+  .qa-composer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .qa-note { font-size: 10.5px; line-height: 1.5; }
 }
 </style>

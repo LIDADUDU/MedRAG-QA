@@ -58,9 +58,13 @@ h1 { margin: 0 0 6px; font-size: 19px; font-weight: 500; color: #1e293b; }
 .login-sub { margin: 0 0 22px; font-size: 12px; color: #64748b; }
 form { display: flex; flex-direction: column; gap: 14px; text-align: left; }
 label span { display: block; font-size: 12px; color: #475569; margin-bottom: 6px; }
-input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 13px; outline: none; }
+input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d7dee8; border-radius: 8px; font-size: 16px; outline: none; }
 input:focus { border-color: #1e40af; }
 button { margin-top: 6px; padding: 11px; border: none; border-radius: 8px; background: #1e40af; color: #fff; font-size: 14px; cursor: pointer; }
 button:disabled { opacity: .6; cursor: default; }
 .login-err { margin-top: 14px; font-size: 12px; color: #b91c1c; }
+@media (max-width: 768px) {
+  .login-wrap { padding: 16px; }
+  .login-card { width: 100%; max-width: 360px; padding: 28px 22px 24px; }
+}
 </style>

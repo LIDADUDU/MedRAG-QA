@@ -1,10 +1,10 @@
 <template>
   <div class="settings-view">
     <div class="card">
-      <div class="card-header">
-        <div class="card-title">系统管理</div>
-        <div class="tabs">
-          <button v-for="t in tabs" :key="t.id" class="tab-btn"
+      <div class="card-header mg-page-head">
+        <div class="card-title mg-page-title">系统管理</div>
+        <div class="tabs mg-tabs">
+          <button v-for="t in tabs" :key="t.id" class="tab-btn mg-tab"
                   :class="{ active: tab === t.id }" @click="tab = t.id">{{ t.label }}</button>
         </div>
       </div>
@@ -13,25 +13,27 @@
       <div v-if="tab === 'settings'" class="panel">
         <p class="hint">优先级：默认值 ← YAML ← 设置表（本页写入）。空设置表 = 系统默认行为，评测口径零漂移。
           <b>改动 doc_quota / ext_enabled 会影响评测口径</b>，谨慎操作。</p>
-        <table class="kv-table">
-          <thead><tr><th>项</th><th>当前值</th><th>来源</th><th>说明</th></tr></thead>
-          <tbody>
-            <tr v-for="it in settingsItems" :key="it.key">
-              <td class="k">{{ labels[it.key] || it.key }}</td>
-              <td>
-                <input v-if="it.readonly" type="text" :value="fmtVal(it.value)" disabled />
-                <input v-else-if="typeof it.value === 'boolean'" type="checkbox"
-                       v-model="editVals[it.key]" />
-                <input v-else type="number" v-model.number="editVals[it.key]" />
-              </td>
-              <td><span class="badge" :class="'src-' + it.source">{{ srcLabel(it.source) }}</span></td>
-              <td class="desc">{{ descs[it.key] || '' }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="mg-table-scroll">
+          <table class="kv-table">
+            <thead><tr><th>项</th><th>当前值</th><th>来源</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr v-for="it in settingsItems" :key="it.key">
+                <td class="k" data-label="设置项">{{ labels[it.key] || it.key }}</td>
+                <td data-label="当前值">
+                  <input v-if="it.readonly" type="text" :value="fmtVal(it.value)" disabled />
+                  <input v-else-if="typeof it.value === 'boolean'" type="checkbox"
+                         v-model="editVals[it.key]" />
+                  <input v-else type="number" v-model.number="editVals[it.key]" />
+                </td>
+                <td data-label="来源"><span class="badge" :class="'src-' + it.source">{{ srcLabel(it.source) }}</span></td>
+                <td class="desc" data-label="说明">{{ descs[it.key] || '' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div class="row-actions">
-          <button class="btn primary" :disabled="saving" @click="saveSettings">{{ saving ? '保存中…' : '保存设置' }}</button>
-          <button class="btn" @click="loadSettings">还原</button>
+          <button class="btn mg-btn mg-btn--primary" :disabled="saving" @click="saveSettings">{{ saving ? '保存中…' : '保存设置' }}</button>
+          <button class="btn mg-btn" @click="loadSettings">还原</button>
           <span v-if="settingsMsg" class="msg" :class="{ err: settingsErr }">{{ settingsMsg }}</span>
         </div>
       </div>
@@ -39,8 +41,8 @@
       <!-- ============ 用户管理 ============ -->
       <div v-if="tab === 'users'" class="panel">
         <div class="row-actions">
-          <button class="btn primary" @click="showCreate = !showCreate">{{ showCreate ? '收起' : '新建用户' }}</button>
-          <button class="btn" @click="loadUsers">刷新</button>
+          <button class="btn mg-btn mg-btn--primary" @click="showCreate = !showCreate">{{ showCreate ? '收起' : '新建用户' }}</button>
+          <button class="btn mg-btn" @click="loadUsers">刷新</button>
           <span v-if="usersMsg" class="msg" :class="{ err: usersErr }">{{ usersMsg }}</span>
         </div>
         <div v-if="showCreate" class="form-box">
@@ -50,40 +52,42 @@
             <select v-model="nu.role"><option value="user">用户</option><option value="admin">管理员</option></select>
           </label>
           <label class="chk"><input type="checkbox" v-model="nu.must_change_password" /> 首登强制改密</label>
-          <button class="btn primary" @click="createUser">创建</button>
+          <button class="btn mg-btn mg-btn--primary" @click="createUser">创建</button>
         </div>
-        <table class="kv-table">
-          <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th>最近登录</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="u in users" :key="u.user_id">
-              <td>{{ u.user_id }}</td>
-              <td>{{ u.username }} <span v-if="u.must_change_password" class="badge src-settings">待改密</span>
-                  <span v-if="u.has_avatar" class="badge src-yaml">头像</span></td>
-              <td>
-                <select :value="u.role" @change="patchUser(u, { role: $event.target.value })">
-                  <option value="user">用户</option><option value="admin">管理员</option>
-                </select>
-              </td>
-              <td>
-                <select :value="u.status" @change="patchUser(u, { status: $event.target.value })">
-                  <option value="active">启用</option><option value="disabled">停用</option>
-                </select>
-              </td>
-              <td class="desc">{{ u.created_at }}</td>
-              <td class="desc">{{ u.last_login_at || '—' }}</td>
-              <td class="ops">
-                <button class="btn tiny" @click="resetPw(u)">重置口令</button>
-                <button class="btn tiny" @click="kickUser(u)">强制下线</button>
-                <button class="btn tiny danger" @click="deleteUser(u)">删除</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="mg-table-scroll">
+          <table class="kv-table">
+            <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th>最近登录</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="u in users" :key="u.user_id">
+                <td data-label="ID">{{ u.user_id }}</td>
+                <td data-label="用户名">{{ u.username }} <span v-if="u.must_change_password" class="badge src-settings">待改密</span>
+                    <span v-if="u.has_avatar" class="badge src-yaml">头像</span></td>
+                <td data-label="角色">
+                  <select :value="u.role" @change="patchUser(u, { role: $event.target.value })">
+                    <option value="user">用户</option><option value="admin">管理员</option>
+                  </select>
+                </td>
+                <td data-label="状态">
+                  <select :value="u.status" @change="patchUser(u, { status: $event.target.value })">
+                    <option value="active">启用</option><option value="disabled">停用</option>
+                  </select>
+                </td>
+                <td class="desc" data-label="创建时间">{{ u.created_at }}</td>
+                <td class="desc" data-label="最近登录">{{ u.last_login_at || '—' }}</td>
+                <td class="ops" data-label="操作">
+                  <button class="btn mg-btn mg-btn--tiny" @click="resetPw(u)">重置口令</button>
+                  <button class="btn mg-btn mg-btn--tiny" @click="kickUser(u)">强制下线</button>
+                  <button class="btn mg-btn mg-btn--tiny mg-btn--danger" @click="deleteUser(u)">删除</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-if="resetTarget" class="form-box">
           <label>为 <b>{{ resetTarget.username }}</b> 设置新口令
             <input v-model="resetPwVal" type="password" placeholder="≥6 位" /></label>
-          <button class="btn primary" @click="doResetPw">确认重置</button>
-          <button class="btn" @click="resetTarget = null">取消</button>
+          <button class="btn mg-btn mg-btn--primary" @click="doResetPw">确认重置</button>
+          <button class="btn mg-btn" @click="resetTarget = null">取消</button>
         </div>
       </div>
 
@@ -94,25 +98,27 @@
             <option value="">全部动作</option>
             <option v-for="a in auditActions" :key="a" :value="a">{{ a }}</option>
           </select>
-          <button class="btn" @click="loadAudit">查询</button>
+          <button class="btn mg-btn" @click="loadAudit">查询</button>
           <span class="msg">共 {{ auditTotal }} 条</span>
         </div>
-        <table class="kv-table">
-          <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
-          <tbody>
-            <tr v-for="a in auditItems" :key="a.id">
-              <td class="desc">{{ a.ts }}</td>
-              <td>{{ a.actor || '—' }}</td>
-              <td><span class="badge src-default">{{ a.action }}</span></td>
-              <td class="desc">{{ a.target || '—' }}</td>
-              <td class="desc">{{ a.detail || '' }}</td>
-              <td class="desc">{{ a.ip || '' }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="mg-table-scroll">
+          <table class="kv-table">
+            <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
+            <tbody>
+              <tr v-for="a in auditItems" :key="a.id">
+                <td class="desc" data-label="时间">{{ a.ts }}</td>
+                <td data-label="操作人">{{ a.actor || '—' }}</td>
+                <td data-label="动作"><span class="badge src-default">{{ a.action }}</span></td>
+                <td class="desc" data-label="对象">{{ a.target || '—' }}</td>
+                <td class="desc" data-label="详情">{{ a.detail || '' }}</td>
+                <td class="desc" data-label="IP">{{ a.ip || '' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div class="row-actions">
-          <button class="btn" :disabled="auditOffset === 0" @click="auditOffset -= 50; loadAudit()">上一页</button>
-          <button class="btn" :disabled="auditOffset + 50 >= auditTotal" @click="auditOffset += 50; loadAudit()">下一页</button>
+          <button class="btn mg-btn" :disabled="auditOffset === 0" @click="auditOffset -= 50; loadAudit()">上一页</button>
+          <button class="btn mg-btn" :disabled="auditOffset + 50 >= auditTotal" @click="auditOffset += 50; loadAudit()">下一页</button>
         </div>
       </div>
 
@@ -120,22 +126,24 @@
       <div v-if="tab === 'backup'" class="panel">
         <p class="hint">SQLite 全量备份 + PDF 归档（tar.gz），保留最近 {{ backupsKeep }} 份；系统每日自动备份一次（当日已有则跳过）。</p>
         <div class="row-actions">
-          <button class="btn primary" :disabled="backupRunning" @click="runBackup">
+          <button class="btn mg-btn mg-btn--primary" :disabled="backupRunning" @click="runBackup">
             {{ backupRunning ? '备份中…' : '立即备份' }}</button>
-          <button class="btn" @click="loadBackups">刷新</button>
+          <button class="btn mg-btn" @click="loadBackups">刷新</button>
           <span v-if="backupMsg" class="msg" :class="{ err: backupErr }">{{ backupMsg }}</span>
         </div>
-        <table class="kv-table">
-          <thead><tr><th>文件</th><th>大小</th><th>时间</th></tr></thead>
-          <tbody>
-            <tr v-for="b in backups" :key="b.name">
-              <td class="desc">{{ b.name }}</td>
-              <td>{{ fmtSize(b.size) }}</td>
-              <td class="desc">{{ b.mtime }}</td>
-            </tr>
-            <tr v-if="!backups.length"><td colspan="3" class="desc">暂无备份</td></tr>
-          </tbody>
-        </table>
+        <div class="mg-table-scroll">
+          <table class="kv-table">
+            <thead><tr><th>文件</th><th>大小</th><th>时间</th></tr></thead>
+            <tbody>
+              <tr v-for="b in backups" :key="b.name">
+                <td class="desc" data-label="文件">{{ b.name }}</td>
+                <td data-label="大小">{{ fmtSize(b.size) }}</td>
+                <td class="desc" data-label="时间">{{ b.mtime }}</td>
+              </tr>
+              <tr v-if="!backups.length"><td colspan="3" class="desc">暂无备份</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -317,7 +325,7 @@ onMounted(loadSettings)
 </script>
 
 <style scoped>
-.settings-view { padding: 20px; max-width: 1100px; margin: 0 auto; }
+.settings-view { width: 100%; padding: 20px; max-width: 1100px; margin: 0 auto; }
 .card { background: #fff; border: 1px solid #eaedf0; border-radius: 10px; padding: 18px 20px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 10px; }
 .card-title { font-size: 17px; font-weight: 700; color: #1e293b; }
@@ -352,4 +360,39 @@ onMounted(loadSettings)
 .msg { font-size: 13px; color: #15803d; }
 .msg.err { color: #dc2626; }
 .ops { white-space: nowrap; display: flex; gap: 4px; }
+
+/* ===== 窄屏：表格转卡片，避免横向挤成一条 */ 
+@media (max-width: 768px) {
+  .settings-view { padding: 12px; }
+  .card { padding: 14px; }
+  .card-header { align-items: flex-start; gap: 10px; }
+  .card-title { font-size: 16px; }
+  .tabs { width: 100%; }
+  .kv-table thead { display: none; }
+  .kv-table, .kv-table tbody, .kv-table tr, .kv-table td { display: block; width: 100%; }
+  .kv-table tr {
+    border: 1px solid var(--mg-border);
+    border-radius: 12px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    background: var(--mg-surface);
+  }
+  .kv-table td {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    padding: 6px 0;
+    border-bottom: 1px dashed #eef2f7;
+    white-space: normal;
+  }
+  .kv-table td:last-child { border-bottom: none; }
+  .kv-table td::before { content: attr(data-label); font-size: 11px; color: var(--mg-faint); }
+  .kv-table .k { white-space: normal; }
+  .kv-table input[type="text"], .kv-table input[type="number"], .kv-table select { width: 100%; }
+  .kv-table .ops { display: flex; flex-wrap: wrap; }
+  .form-box { flex-direction: column; align-items: stretch; }
+  .form-box label { justify-content: space-between; }
+  .row-actions { gap: 8px; }
+}
 </style>

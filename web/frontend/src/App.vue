@@ -244,6 +244,21 @@ const checkHealth = async () => {
   }
 };
 
+// 窄屏图谱：节点更密、标签更短、边文字隐藏，避免画布被拉散后文字出屏
+const graphOptionsForViewport = () => {
+  if (typeof window === 'undefined' || window.innerWidth >= 768) return graphOptions;
+  return {
+    ...graphOptions,
+    series: [{
+      ...graphOptions.series[0],
+      zoom: 0.8,
+      force: { repulsion: 700, edgeLength: [50, 130], gravity: 0.08, layoutAnimation: true, friction: 0.6 },
+      label: { ...graphOptions.series[0].label, fontSize: 10, position: 'top', padding: [2, 3] },
+      lineStyle: { ...graphOptions.series[0].lineStyle, width: 1, opacity: 0.55 }
+    }]
+  };
+};
+
 // 初始化独立视图的图表
 const initGraphFull = () => {
   if (!graphFullContainer.value) {
@@ -257,7 +272,7 @@ const initGraphFull = () => {
     
     // 确保容器有尺寸
     graphFullContainer.value.style.width = '100%';
-    graphFullContainer.value.style.height = 'calc(100vh - 220px)';
+    graphFullContainer.value.style.height = '100%';
     
     // 清除可能存在的旧实例
     const existingChart = echarts.getInstanceByDom(graphFullContainer.value);
@@ -269,19 +284,23 @@ const initGraphFull = () => {
     console.log("独立视图ECharts实例创建成功");
     
     // 设置初始空数据
+    const baseOpts = graphOptionsForViewport();
     fullChart.setOption({
-      ...graphOptions,
+      ...baseOpts,
       series: [{
-        ...graphOptions.series[0],
+        ...baseOpts.series[0],
         data: [],
         links: []
       }]
     });
     
-    // 自适应大小
+    // 自适应大小：横竖屏切换时重排图谱
     window.addEventListener('resize', () => {
       const chart = echarts.getInstanceByDom(graphFullContainer.value);
       chart?.resize();
+      if (chart && graphData.value) {
+        updateFullGraphData(chart, graphData.value.nodes, graphData.value.links);
+      }
     });
     
     // 如果已有数据，加载到新图表
@@ -311,10 +330,12 @@ const updateFullGraphData = (chart, nodes, links) => {
 
   console.log("有效数据:", { validNodes, validLinks });
 
+  const baseOpts = graphOptionsForViewport();
+  const nodeScale = window.innerWidth < 768 ? 0.7 : 1;
   const option = {
-    ...graphOptions,
+    ...baseOpts,
     series: [{
-      ...graphOptions.series[0],
+      ...baseOpts.series[0],
       data: validNodes.map(node => ({
         ...node,
         itemStyle: {
@@ -322,20 +343,20 @@ const updateFullGraphData = (chart, nodes, links) => {
           opacity: node.isBaseNode ? 1 : 0.8,
           borderWidth: node.isBaseNode ? 3 : 2
         },
-        symbolSize: node.isBaseNode ? 65 : (node.symbolSize || 50),
+        symbolSize: (node.isBaseNode ? 65 : (node.symbolSize || 50)) * nodeScale,
         label: {
-          ...graphOptions.series[0].label,
+          ...baseOpts.series[0].label,
           show: true
         }
       })),
       links: validLinks.map(link => ({
         ...link,
         lineStyle: {
-          ...graphOptions.series[0].lineStyle,
+          ...baseOpts.series[0].lineStyle,
           curveness: Math.random() * 0.3
         },
         label: {
-          show: true,
+          show: window.innerWidth >= 768,
           formatter: link.label,
           fontSize: 10,
           color: '#64748b',
@@ -371,8 +392,12 @@ const updateFullGraphData = (chart, nodes, links) => {
         series: [{
           force: {
             layoutAnimation: true,
-            repulsion: validNodes.length < 5 ? 300 : 1500,
-            edgeLength: validNodes.length < 5 ? [50, 150] : [50, 200]
+            repulsion: window.innerWidth < 768
+              ? (validNodes.length < 5 ? 200 : 600)
+              : (validNodes.length < 5 ? 300 : 1500),
+            edgeLength: window.innerWidth < 768
+              ? [40, 110]
+              : (validNodes.length < 5 ? [50, 150] : [50, 200])
           },
           nodeScaleRatio: validNodes.length < 5 ? 0.8 : 0.7
         }]
@@ -468,7 +493,7 @@ watch(currentView, (newView) => {
       <div class="logo">{{ viewTitle }}</div>
     </div>
     
-    <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed }">
+    <div class="main-content" :class="{ 'with-collapsed': sidebarCollapsed, 'is-scroll': currentView !== 'qa' }">
       <QAPage v-if="currentView === 'qa'" />
       <GuidelineLibrary v-if="currentView === 'library'" />
       <SettingsView v-if="currentView === 'admin'" />
@@ -558,14 +583,15 @@ watch(currentView, (newView) => {
         <div class="graph-search-bar">
           <input
             v-model="graphKeyword"
+            class="mg-input"
             placeholder="输入关键词探索知识图谱，如：糖尿病、高血压…"
             name="graph-keyword"
             @keyup.enter="exploreGraph"
           />
-          <button :disabled="!graphKeyword.trim() || graphLoading" @click="exploreGraph">
+          <button class="mg-btn mg-btn--primary" :disabled="!graphKeyword.trim() || graphLoading" @click="exploreGraph">
             {{ graphLoading ? '探索中…' : '探索' }}
           </button>
-          <button v-if="graphData && graphData.nodes && graphData.nodes.length > 0" class="clear-btn" @click="clearGraph">清空</button>
+          <button v-if="graphData && graphData.nodes && graphData.nodes.length > 0" class="mg-btn mg-btn--quiet clear-btn" @click="clearGraph">清空</button>
         </div>
         <!-- 图谱区域 -->
         <div class="card graph-section graph-full">
@@ -642,8 +668,8 @@ html, body {
   width: 100%;
   overflow: hidden;
   font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-  color: #2c3e50;
-  background-color: #f0f8ff;
+  color: var(--mg-text);
+  background-color: var(--mg-bg);
 }
 
 #app {
@@ -654,23 +680,25 @@ html, body {
 .app-container {
   height: 100%;
   width: 100%;
-  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+  background: var(--mg-bg);
 }
 
+/* 桌面端：侧栏已有品牌区，不再重复一条空白蓝顶栏；移动端才显示 */
 .app-header {
-  background: linear-gradient(135deg, #1e40af, #1e3a8a);
-  color: white;
-  padding: 18px 30px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+  display: none;
+  background: var(--mg-primary);
+  color: #fff;
+  min-height: var(--mg-header-h);
+  padding: 0 16px 0 56px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
   z-index: 10;
   position: relative;
 }
 
 .logo {
-  font-size: 22px;
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: 1.2px;
-  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+  letter-spacing: 0.3px;
 }
 
 .main-content {
@@ -739,9 +767,10 @@ html, body {
 /* 淡入动画 已移除 */
 /* content-section 布局 已移除 */
 .card {
-  background-color: white;
-  border-radius: 16px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+  background-color: var(--mg-surface);
+  border: 1px solid var(--mg-border);
+  border-radius: var(--mg-radius);
+  box-shadow: var(--mg-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -771,7 +800,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0;
 }
 
 .related-keywords {
@@ -847,24 +876,25 @@ html, body {
 
 .graph-container {
   width: 100%;
-  height: 520px !important; /* 强制设置高度 */
+  height: 100%;
   background-color: #fff;
   border-radius: 8px;
   overflow: hidden;
   position: relative;
-  min-height: 300px; /* 设置最小高度 */
+  min-height: 280px;
 }
 
 .graph-container-full {
-  height: calc(100vh - 220px) !important;
-  min-height: 400px;
+  height: 100%;
+  min-height: 280px;
 }
 
 .graph-content {
   position: relative;
   height: 100%;
-  min-height: 520px;
+  min-height: 0;
   padding: 0;
+  overflow: hidden;
 }
 
 .graph-error-message {
@@ -894,7 +924,7 @@ html, body {
 
 .graph-section {
   flex: 1;
-  min-height: 500px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background-color: white;
@@ -998,12 +1028,14 @@ html, body {
 
 /* 调整主内容区域以适应导航栏 */
 .main-content {
-  margin-left: 260px;  /* 匹配导航栏宽度 */
-  width: calc(100% - 260px);
-  padding: 25px;
-  min-height: 100vh;
+  margin-left: var(--mg-sidebar-w);
+  width: calc(100% - var(--mg-sidebar-w));
+  padding: 20px 24px 24px;
+  height: 100vh;
+  min-height: 0;
   max-width: 100%;
 }
+.main-content.is-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
 /* 响应式调整 */
 @media screen and (max-width: 992px) {
@@ -1033,11 +1065,8 @@ html, body {
   max-width: 62%;
 }
 
-/* banner 高度对齐侧边栏 nav-logo（70px） */
 .app-header {
-  min-height: 70px;
   box-sizing: border-box;
-  display: flex;
   align-items: center;
 }
 
@@ -1113,10 +1142,11 @@ html, body {
     transform: translateY(-50%);
   }
   .app-header {
-    padding: 14px 18px 14px 52px;
-    position: relative;
     display: flex;
+    position: relative;
     align-items: center;
+    height: var(--mg-header-h);
+    padding: 0 16px 0 56px;
   }
   .left-navigation {
     width: 240px;
@@ -1151,6 +1181,8 @@ html, body {
   .main-content {
     margin-left: 0;
     width: 100%;
+    height: calc(100dvh - var(--mg-header-h));
+    padding: 12px;
   }
 }
 
@@ -1176,8 +1208,8 @@ html, body {
   .nav-link { justify-content: center; padding: 12px 0; }
   .nav-icon { margin-right: 0; }
   .nav-logo { justify-content: center; padding: 0 8px; height: 56px; }
-  .app-header { padding: 14px 18px 14px 72px; }
-  .main-content { padding: 15px; gap: 12px; }
+  .app-header { padding: 0 16px 0 56px; }
+  .main-content { padding: 12px; gap: 12px; }
   .search-section { margin: 16px 0; padding: 14px; }
 }
 @media screen and (max-width: 576px) {
@@ -1200,51 +1232,28 @@ html, body {
   background-color: transparent;
 }
 
-/* 知识图谱独立搜索框 */
-.graph-search-bar {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-.graph-search-bar input {
-  flex: 1;
-  padding: 11px 18px;
-  border: 1.5px solid #dde3ec;
-  border-radius: 10px;
-  font-size: 14px;
-  outline: none;
-  transition: border-color 0.2s;
-}
-.graph-search-bar input:focus { border-color: #1e40af; }
-.graph-search-bar button {
-  padding: 0 24px;
-  border: none;
-  border-radius: 10px;
-  background: #1e40af;
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
-}
-.graph-search-bar button:hover:not(:disabled) { background: #1e3a8a; }
-.graph-search-bar button:disabled { background: #b0bec5; cursor: not-allowed; }
-.graph-search-bar .clear-btn {
-  background: #94a3b8;
-}
-.graph-search-bar .clear-btn:hover { background: #64748b; }
+/* 知识图谱独立搜索框（控件样式来自全站 theme.css） */
+.graph-search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-shrink: 0; }
+.graph-search-bar input { flex: 1; }
 
 /* 知识图谱独立视图样式 */
 .graph-view-container {
   width: 100%;
-  padding: 20px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.graph-full {
-  width: 100%;
-  height: calc(100vh - 150px);
-}
+.graph-full { flex: 1; min-height: 0; }
 
-.graph-container-full {
-  height: calc(100vh - 220px);
+@media (max-width: 768px) {
+  .graph-search-bar { gap: 8px; }
+  .graph-search-bar input { flex: 1 1 100%; }
+  .graph-search-bar button { flex: 1; }
+  .graph-view-container .card-header { padding: 12px 14px; }
+  .graph-view-container .card-title { padding: 0; font-size: 15px; }
+  .graph-info { max-width: 50%; font-size: 11px; }
 }
 
 /* 知识点视图+主页+搜索Logo 已移除 */
