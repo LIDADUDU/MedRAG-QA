@@ -670,7 +670,16 @@ def _lib_chunk_view(c):
 
 
 @app.get("/qa/library/docs")
-async def library_docs(user=Depends(authmod.require_user)):
+async def library_docs(include_deleted: bool = False, user=Depends(authmod.require_user)):
+    if include_deleted and libdb.store_mode() == "sqlite":
+        # 回收站视图：返回含 status 字段的全量 docs（active + deleted）
+        try:
+            catalog, _, _ = libdb.load_catalog_and_chunks(include_deleted=True)
+            return {"ok": True, "n_docs": catalog.get("n_docs", 0),
+                    "n_chunks": catalog.get("n_chunks", 0),
+                    "built_at": catalog.get("built_at"), "docs": catalog.get("docs", [])}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e), "docs": []}
     if not _lib_load():
         return {"ok": False, "error": _lib_cache["error"] or "library unavailable", "docs": []}
     cat = _lib_cache["catalog"]
@@ -761,14 +770,19 @@ async def library_upload(request: Request, user=Depends(authmod.require_admin)):
         return JSONResponse(status_code=400, content={"ok": False, "error": "not a PDF (magic bytes mismatch)"})
     sha = hashlib.sha256(body).hexdigest()
 
-    # sha256 幂等：同一 PDF 已在库中就直接返回，不建任务、不重复切块。
-    if _lib_load():
-        dup = next((d for d in _lib_cache["catalog"].get("docs", [])
-                    if d.get("sha256") == sha), None)
-        if dup is not None:
-            return {"ok": True, "duplicate": True, "status": "duplicate",
-                    "doc_id": dup.get("doc_id"), "sha256": sha,
-                    "message": "identical PDF already in library"}
+    # sha256 幂等：同一 PDF 已在库中（active）就直接返回，不建任务、不重复切块。
+    # 直查 DB status='active'，软删文档不触发重复（修去重竞态）。
+    try:
+        with libdb._db() as conn:
+            dup = conn.execute(
+                "SELECT doc_id FROM docs WHERE sha256=? AND status='active'",
+                (sha,)).fetchone()
+    except Exception:
+        dup = None
+    if dup is not None:
+        return {"ok": True, "duplicate": True, "status": "duplicate",
+                "doc_id": dup["doc_id"], "sha256": sha,
+                "message": "identical PDF already in library"}
 
     os.makedirs(_LIB_JOBS_DIR, exist_ok=True)
     os.makedirs(_LIB_UPLOADS_DIR, exist_ok=True)
@@ -850,6 +864,22 @@ async def library_doc_delete(doc_id: str, request: Request, purge: bool = False,
     gov.audit("library.delete", target=doc_id, actor=user["username"],
               ip=_req_ip(request))
     return {"ok": True, "doc_id": doc_id, "status": "deleted"}
+
+
+@app.post("/qa/library/docs/{doc_id}/restore")
+async def library_doc_restore(doc_id: str, request: Request,
+                              user=Depends(authmod.require_admin)):
+    """恢复软删文档：deleted → active，浏览/检索立即可见。"""
+    if libdb.store_mode() != "sqlite":
+        return JSONResponse(status_code=503, content={
+            "ok": False, "error": "restore requires sqlite store mode"})
+    if not libdb.restore_doc(doc_id):
+        return JSONResponse(status_code=404, content={
+            "ok": False, "error": "unknown or not deleted doc_id"})
+    _lib_cache["stamp"] = None
+    gov.audit("library.restore", target=doc_id, actor=user["username"],
+              ip=_req_ip(request))
+    return {"ok": True, "doc_id": doc_id, "status": "active"}
 
 
 # ---------------------------------------------------------------------------

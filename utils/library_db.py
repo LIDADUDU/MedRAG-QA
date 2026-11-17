@@ -168,7 +168,7 @@ def load_catalog_and_chunks(include_deleted=False):
     with _db() as conn:
         dwhere = "" if include_deleted else " WHERE status='active'"
         cwhere = "" if include_deleted else " WHERE status='active'"
-        drows = conn.execute("SELECT doc_meta FROM docs" + dwhere + " ORDER BY rowid").fetchall()
+        drows = conn.execute("SELECT doc_meta, status FROM docs" + dwhere + " ORDER BY rowid").fetchall()
         crows = conn.execute(
             "SELECT chunk_meta FROM chunks" + cwhere + " ORDER BY rowid"
         ).fetchall()
@@ -176,7 +176,11 @@ def load_catalog_and_chunks(include_deleted=False):
             "SELECT COUNT(*) n FROM docs WHERE status='active'").fetchone()["n"]
         n_chunks = conn.execute(
             "SELECT COUNT(*) n FROM chunks WHERE status='active'").fetchone()["n"]
-    docs = [json.loads(r["doc_meta"]) for r in drows]
+    docs = []
+    for r in drows:
+        d = json.loads(r["doc_meta"])
+        d["status"] = r["status"]  # 合并软删状态供回收站 UI 使用
+        docs.append(d)
     chunks = [json.loads(r["chunk_meta"]) for r in crows]
     by_doc = {}
     for c in chunks:
@@ -201,6 +205,21 @@ def soft_delete_doc(doc_id):
         )
         conn.execute(
             "UPDATE chunks SET status='deleted' WHERE doc_id=?", (doc_id,))
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def restore_doc(doc_id):
+    """恢复软删文档：deleted → active，浏览/检索立即可见。"""
+    ensure_schema()
+    with _db() as conn:
+        cur = conn.execute(
+            "UPDATE docs SET status='active', updated_at=? WHERE doc_id=? AND status='deleted'",
+            (time.strftime("%Y-%m-%d %H:%M:%S"), doc_id),
+        )
+        conn.execute(
+            "UPDATE chunks SET status='active' WHERE doc_id=? AND status='deleted'",
+            (doc_id,))
         conn.commit()
     return cur.rowcount > 0
 
