@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { isAdmin } from './auth'
 
 const docs = ref([])
@@ -12,8 +12,12 @@ const errorMsg = ref('')
 const selectedDocId = ref('')
 const detail = ref(null)
 const detailLoading = ref(false)
-const activeSection = ref(null)   // null = all
-const activePage = ref(null)
+
+// ---- 翻页器：右栏按页浏览段落 ----
+const currentPage = ref(1)
+const pageInput = ref('1')
+const scrollEl = ref(null)
+const nPages = computed(() => selectedDoc.value?.n_pages || detail.value?.doc?.n_pages || 1)
 
 // ---- 搜索：范围切换（段落原文 | 指南名） ----
 const searchQuery = ref('')
@@ -30,48 +34,50 @@ const filteredDocs = computed(() => {
   return docs.value.filter(d => (d.guideline || '').toLowerCase().includes(kw))
 })
 
-// ---- 章节折叠树 ----
-const expandedSections = ref(new Set())
-function toggleSection(name) {
-  const s = expandedSections.value
-  if (s.has(name)) s.delete(name); else s.add(name)
-}
-const sectionTree = computed(() => {
-  if (!detail.value?.chunks) return []
-  const map = new Map()
-  for (const c of detail.value.chunks) {
-    const key = (c.section || '未分类').trim() || '未分类'
-    if (!map.has(key)) map.set(key, { name: key, count: 0, pages: new Set() })
-    const g = map.get(key)
-    g.count++
-    if (c.pdf_page) g.pages.add(c.pdf_page)
-  }
-  return Array.from(map.values()).map(g => {
-    const pages = Array.from(g.pages).sort((a, b) => a - b)
-    return {
-      name: g.name,
-      count: g.count,
-      pageRange: pages.length === 0 ? '' : pages.length === 1 ? `p.${pages[0]}` : `p.${pages[0]}–${pages[pages.length - 1]}`,
-    }
+const selectedDoc = computed(() => docs.value.find(d => d.doc_id === selectedDocId.value) || null)
+
+// 当前页涉及的段落：起始页 ≤ N ≤ 结束页（跨页段两页都可见）
+const visibleChunks = computed(() => {
+  if (inSearch.value) return searchResults.value.items || []
+  const p = currentPage.value
+  return (detail.value?.chunks || []).filter(c => {
+    const s = c.pdf_page || 0
+    const e = c.pdf_page_end || s
+    return p >= s && p <= e
   })
 })
 
-const selectedDoc = computed(() => docs.value.find(d => d.doc_id === selectedDocId.value) || null)
+function goPage(n) {
+  const total = nPages.value
+  const v = Math.max(1, Math.min(total, Math.floor(Number(n) || 1)))
+  currentPage.value = v
+  pageInput.value = String(v)
+  nextTick(() => { if (scrollEl.value) scrollEl.value.scrollTop = 0 })
+}
+function commitPage() {
+  const v = parseInt(pageInput.value, 10)
+  if (!isNaN(v)) goPage(v)
+  else pageInput.value = String(currentPage.value)
+}
 
-const visibleChunks = computed(() => {
-  if (inSearch.value) return searchResults.value.items || []
-  let list = detail.value?.chunks || []
-  if (activeSection.value !== null) list = list.filter(c => (c.section || '').trim() === activeSection.value)
-  if (activePage.value !== null) list = list.filter(c => c.pdf_page === activePage.value)
-  return list
-})
+// 键盘 ←/→ 翻页（输入框聚焦时不拦截）
+function onKey(e) {
+  if (inSearch.value || !detail.value) return
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (e.key === 'ArrowLeft') { goPage(currentPage.value - 1); e.preventDefault() }
+  else if (e.key === 'ArrowRight') { goPage(currentPage.value + 1); e.preventDefault() }
+}
 
 const pdfUrl = (c) => {
   if (!c.pdf || !c.pdf_page) return ''
   const base = c.pdf_base || '/qa/guidelines/'
   return base + encodeURIComponent(c.pdf) + '#page=' + c.pdf_page
 }
-
+const pageLabel = (c) => {
+  const s = c.pdf_page, e = c.pdf_page_end
+  return (e && e > s) ? `p.${s}–${e}` : `p.${s}`
+}
 const shortSection = (s) => {
   const t = (s || '').trim()
   return t.length > 44 ? t.slice(0, 44) + '…' : t
@@ -111,17 +117,15 @@ async function loadDeleted() {
   } catch (e) { /* 回收站加载失败不阻塞主界面 */ }
 }
 
-async function selectDoc(id) {
+async function selectDoc(id, page) {
   selectedDocId.value = id
-  activeSection.value = null
-  activePage.value = null
   detail.value = null
   detailLoading.value = true
-  expandedSections.value = new Set()
   try {
     const data = await getJson('/qa/library/docs/' + encodeURIComponent(id))
     if (!data.ok) throw new Error(data.error || '读取失败')
     detail.value = data
+    goPage(page || 1)
   } catch (e) {
     errorMsg.value = '指南段落加载失败：' + e.message
   } finally {
@@ -161,7 +165,13 @@ function clearSearch() {
 
 function jumpToDoc(id) {
   clearSearch()
-  selectDoc(id)
+  selectDoc(id, 1)
+}
+
+// 检索命中 → 打开对应指南并翻到该段起始页
+function jumpToChunk(c) {
+  clearSearch()
+  selectDoc(c.doc_id, c.pdf_page || 1)
 }
 
 // ---- PDF / 管理 ----
@@ -303,8 +313,14 @@ async function pollJob(id) {
   pollTimer = setTimeout(() => pollJob(id), 1200)
 }
 
-onMounted(loadDocs)
-onUnmounted(() => clearTimeout(pollTimer))
+onMounted(() => {
+  loadDocs()
+  window.addEventListener('keydown', onKey)
+})
+onUnmounted(() => {
+  clearTimeout(pollTimer)
+  window.removeEventListener('keydown', onKey)
+})
 </script>
 
 <template>
@@ -378,86 +394,63 @@ onUnmounted(() => clearTimeout(pollTimer))
         </div>
       </aside>
 
-      <!-- 中栏：章节目录 / 搜索结果 -->
-      <aside class="gl-col gl-toc">
-        <!-- 搜索结果：指南名 -->
-        <template v-if="inSearch && searchResults.mode === 'docs'">
-          <div class="gl-col-title">检索结果</div>
-          <div class="gl-hint">「{{ searchResults.q }}」命中 {{ searchResults.n }} 篇指南</div>
-          <div class="gl-toc-scroll">
-            <div v-for="d in searchResults.items" :key="d.doc_id" class="gl-search-doc" @click="jumpToDoc(d.doc_id)">
-              <div class="gl-search-doc-name">📄 {{ d.guideline }}</div>
-              <div class="gl-search-doc-meta">{{ d.n_pages }} 页 · {{ d.n_chunks }} 段</div>
-              <button class="mg-btn mg-btn--primary" style="margin-top:6px;font-size:12px;padding:4px 12px">查看指南</button>
-            </div>
-            <div v-if="!searchResults.items.length" class="gl-empty">无匹配指南。</div>
-          </div>
-        </template>
-
-        <!-- 搜索结果：段落 -->
-        <template v-else-if="inSearch && searchResults.mode === 'chunks'">
-          <div class="gl-col-title">检索结果</div>
-          <div class="gl-hint">「{{ searchResults.q }}」命中 {{ searchResults.n }} 段（上限 100）</div>
-          <div class="gl-hint" style="padding-top:0">检索范围为全部指南的段落原文与章节标签。</div>
-          <div class="gl-toc-scroll">
-            <div v-for="c in searchResults.items" :key="c.chunk_id" class="gl-search-hit" :class="{ on: c.doc_id === selectedDocId }" @click="jumpToDoc(c.doc_id)">
-              <div class="gl-search-hit-src">{{ c.guideline }}</div>
-              <div class="gl-search-hit-text">{{ (c.text || '').slice(0, 80) }}…</div>
-              <div class="gl-search-hit-meta">p.{{ c.pdf_page }} <span v-if="c.section" class="gl-sec-tag" style="max-width:120px">{{ shortSection(c.section) }}</span></div>
-            </div>
-            <div v-if="!searchResults.items.length" class="gl-empty">无命中段落。</div>
-          </div>
-        </template>
-
-        <!-- 正常模式：章节折叠树 -->
-        <template v-else>
-          <div class="gl-col-title">章节目录</div>
-          <div v-if="activeSection !== null || activePage !== null" class="gl-filter-bar">
-            <span class="gl-filter-tag">筛选中</span>
-            <button class="gl-linkbtn" @click="activeSection = null; activePage = null">显示全部</button>
-          </div>
-          <div class="gl-toc-scroll">
-            <div v-for="s in sectionTree" :key="s.name" class="gl-sec-node">
-              <div class="gl-sec-head" :class="{ on: activeSection === s.name }" @click="activeSection = activeSection === s.name ? null : s.name">
-                <button class="gl-sec-arrow" @click.stop="toggleSection(s.name)">{{ expandedSections.has(s.name) ? '▾' : '▸' }}</button>
-                <span class="gl-sec-name" :title="s.name">{{ shortSection(s.name) }}</span>
-                <span class="gl-sec-meta">{{ s.count }}段 · {{ s.pageRange }}</span>
-              </div>
-              <div v-if="expandedSections.has(s.name)" class="gl-sec-pages">
-                <template v-if="detail">
-                  <div v-for="p in [...new Set(detail.chunks.filter(c => (c.section||'').trim() === s.name).map(c => c.pdf_page))].sort((a,b)=>a-b)" :key="p" class="gl-sec-page" :class="{ on: activePage === p }" @click="activePage = activePage === p ? null : p; activeSection = s.name">
-                    第 {{ p }} 页
-                  </div>
-                </template>
-              </div>
-            </div>
-            <div v-if="!sectionTree.length && detailLoading" class="gl-loading" style="padding:12px 14px">加载中…</div>
-            <div v-else-if="!sectionTree.length" class="gl-empty" style="padding:16px 14px">无章节数据。</div>
-          </div>
-        </template>
-      </aside>
-
-      <!-- 右栏：段落内容 -->
+      <!-- 右栏：段落内容（按页浏览）/ 搜索结果 -->
       <section class="gl-col gl-chunks">
         <div class="gl-col-title">
-          <span class="gl-chunk-title-text">{{ inSearch ? '跨库命中段落' : (selectedDoc?.guideline || '段落原文') }}</span>
-          <span class="gl-count">{{ visibleChunks.length }} 段</span>
+          <span class="gl-chunk-title-text">{{ inSearch ? (searchResults.mode === 'docs' ? '指南名检索结果' : '跨库命中段落') : (selectedDoc?.guideline || '段落原文') }}</span>
+          <span v-if="!inSearch && selectedDoc" class="gl-count">本页 {{ visibleChunks.length }} 段 / 共 {{ selectedDoc.n_chunks }} 段</span>
+
+          <!-- 翻页器：左右翻页 / 输入页码跳转 -->
+          <div v-if="!inSearch && selectedDoc" class="gl-pager">
+            <button class="gl-pg-btn" :disabled="currentPage <= 1 || detailLoading" title="上一页（←）" @click="goPage(currentPage - 1)">‹</button>
+            <input class="gl-pg-input" v-model="pageInput" inputmode="numeric" aria-label="页码" @keyup.enter="commitPage" @blur="commitPage" />
+            <span class="gl-pg-total">/ {{ nPages }} 页</span>
+            <button class="gl-pg-btn" :disabled="currentPage >= nPages || detailLoading" title="下一页（→）" @click="goPage(currentPage + 1)">›</button>
+          </div>
+
+          <span v-if="inSearch" class="gl-count">「{{ searchResults.q }}」命中 {{ searchResults.n }} {{ searchResults.mode === 'docs' ? '篇' : '段' }}</span>
           <a v-if="selectedDoc && !inSearch && selectedDoc.file" class="gl-open-pdf" href="javascript:void(0)" @click="openDocPdf">📖 打开完整 PDF</a>
         </div>
-        <div v-if="detailLoading && !inSearch" class="gl-loading">正在加载段落…</div>
-        <div v-else-if="!visibleChunks.length" class="gl-empty">没有匹配的段落。</div>
-        <div v-else class="gl-scroll">
-          <article v-for="c in visibleChunks" :key="c.chunk_id" class="gl-chunk">
-            <div class="gl-chunk-head">
-              <span class="gl-cid">{{ c.chunk_id }}</span>
-              <span class="gl-page-tag">p.{{ c.pdf_page }}</span>
-              <span v-if="c.section" class="gl-sec-tag" :title="c.section">{{ shortSection(c.section) }}</span>
-              <a v-if="pdfUrl(c)" class="gl-pdf" :href="pdfUrl(c)" target="_blank" rel="noopener" :title="'打开 PDF 第 ' + c.pdf_page + ' 页'">PDF p.{{ c.pdf_page }}</a>
-            </div>
-            <div class="gl-chunk-text">{{ c.text }}</div>
-            <div v-if="inSearch" class="gl-chunk-src">{{ c.guideline }}</div>
-          </article>
+
+        <!-- 搜索结果：指南名 -->
+        <div v-if="inSearch && searchResults.mode === 'docs'" class="gl-scroll">
+          <div v-for="d in searchResults.items" :key="d.doc_id" class="gl-search-doc" @click="jumpToDoc(d.doc_id)">
+            <div class="gl-search-doc-name">📄 {{ d.guideline }}</div>
+            <div class="gl-search-doc-meta">{{ d.n_pages }} 页 · {{ d.n_chunks }} 段</div>
+            <button class="mg-btn mg-btn--primary" style="margin-top:6px;font-size:12px;padding:4px 12px">查看指南</button>
+          </div>
+          <div v-if="!searchResults.items.length" class="gl-empty">无匹配指南。</div>
         </div>
+
+        <!-- 搜索结果：段落 -->
+        <div v-else-if="inSearch && searchResults.mode === 'chunks'" class="gl-scroll">
+          <div class="gl-hint">检索范围为全部指南的段落原文与章节标签，点击命中可跳到对应指南该页。</div>
+          <div v-for="c in searchResults.items" :key="c.chunk_id" class="gl-search-hit" :class="{ on: c.doc_id === selectedDocId }" @click="jumpToChunk(c)">
+            <div class="gl-search-hit-src">{{ c.guideline }}</div>
+            <div class="gl-search-hit-text">{{ (c.text || '').slice(0, 160) }}…</div>
+            <div class="gl-search-hit-meta">{{ pageLabel(c) }} <span v-if="c.section" class="gl-sec-tag">{{ shortSection(c.section) }}</span></div>
+          </div>
+          <div v-if="!searchResults.items.length" class="gl-empty">无命中段落。</div>
+        </div>
+
+        <!-- 正常模式：当前页段落 -->
+        <template v-else>
+          <div v-if="detailLoading" class="gl-loading">正在加载段落…</div>
+          <div v-else-if="!visibleChunks.length" class="gl-empty">
+            本页无可展示段落。可点击「打开完整 PDF」查看原页，或用 ‹ › / 输入页码切换。
+          </div>
+          <div v-else ref="scrollEl" class="gl-scroll">
+            <article v-for="c in visibleChunks" :key="c.chunk_id" class="gl-chunk">
+              <div class="gl-chunk-head">
+                <span class="gl-cid">{{ c.chunk_id }}</span>
+                <span class="gl-page-tag">{{ pageLabel(c) }}</span>
+                <span v-if="c.section" class="gl-sec-tag" :title="c.section">{{ shortSection(c.section) }}</span>
+                <a v-if="pdfUrl(c)" class="gl-pdf" :href="pdfUrl(c)" target="_blank" rel="noopener" :title="'打开 PDF 第 ' + c.pdf_page + ' 页'">PDF {{ pageLabel(c) }}</a>
+              </div>
+              <div class="gl-chunk-text">{{ c.text }}</div>
+            </article>
+          </div>
+        </template>
       </section>
     </div>
 
@@ -480,12 +473,21 @@ onUnmounted(() => clearTimeout(pollTimer))
 .gl-error { padding: 10px 14px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
 .gl-loading { padding: 20px; color: #64748b; font-size: 13px; }
 
-/* 三栏 */
-.gl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px 230px minmax(0, 1fr); gap: 14px; }
+/* 两栏 */
+.gl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 14px; }
 .gl-col { background: var(--mg-surface); border: 1px solid var(--mg-border); border-radius: var(--mg-radius); box-shadow: var(--mg-shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.gl-col-title { padding: 12px 14px; font-size: 13px; font-weight: 600; color: var(--mg-primary); border-bottom: 1px solid var(--mg-border); display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.gl-count { font-size: 12px; font-weight: 400; color: #94a3b8; margin-left: auto; }
+.gl-col-title { padding: 12px 14px; font-size: 13px; font-weight: 600; color: var(--mg-primary); border-bottom: 1px solid var(--mg-border); display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.gl-count { font-size: 12px; font-weight: 400; color: #94a3b8; flex-shrink: 0; margin-left: auto; }
 .gl-chunk-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 翻页器 */
+.gl-pager { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.gl-pg-btn { width: 26px; height: 26px; border: 1px solid var(--mg-border); background: var(--mg-surface); border-radius: 6px; font-size: 15px; line-height: 1; color: var(--mg-primary); cursor: pointer; transition: all .15s; display: flex; align-items: center; justify-content: center; }
+.gl-pg-btn:hover:not(:disabled) { background: #eef4ff; border-color: var(--mg-primary); }
+.gl-pg-btn:disabled { opacity: .35; cursor: default; }
+.gl-pg-input { width: 46px; height: 26px; border: 1px solid var(--mg-border); border-radius: 6px; text-align: center; font-size: 12px; outline: none; background: var(--mg-surface); color: var(--mg-text); }
+.gl-pg-input:focus { border-color: var(--mg-primary); }
+.gl-pg-total { font-size: 12px; font-weight: 400; color: #94a3b8; white-space: nowrap; }
 
 /* 左栏：指南列表 */
 .gl-doc-filter { margin: 8px 10px 4px; padding: 7px 10px; border: 1px solid var(--mg-border); border-radius: 7px; font-size: 12px; outline: none; background: var(--mg-surface); flex-shrink: 0; }
@@ -515,43 +517,25 @@ onUnmounted(() => clearTimeout(pollTimer))
 .gl-recycle-name { font-size: 12px; color: #64748b; text-decoration: line-through; }
 .gl-recycle-actions { display: flex; gap: 6px; margin-top: 4px; }
 
-/* 中栏：章节目录 / 搜索结果 */
-.gl-toc-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: 4px 0; }
-.gl-hint { padding: 8px 14px; font-size: 12px; color: #64748b; line-height: 1.6; }
-.gl-filter-bar { padding: 6px 14px; display: flex; align-items: center; gap: 8px; font-size: 12px; border-bottom: 1px solid var(--mg-border); background: #fefce8; flex-shrink: 0; }
-.gl-filter-tag { color: #a16207; font-weight: 500; }
-.gl-linkbtn { border: none; background: none; color: #1e40af; font-size: 12px; text-decoration: underline; cursor: pointer; padding: 0; }
+.gl-hint { padding: 10px 14px 0; font-size: 12px; color: #64748b; line-height: 1.6; }
 
-/* 章节折叠树 */
-.gl-sec-node { border-bottom: 1px solid #f1f5f9; }
-.gl-sec-head { display: flex; align-items: center; gap: 4px; padding: 9px 12px; cursor: pointer; transition: background .15s; }
-.gl-sec-head:hover { background: #f8fafc; }
-.gl-sec-head.on { background: #eef4ff; }
-.gl-sec-arrow { border: none; background: none; font-size: 11px; color: #64748b; cursor: pointer; padding: 2px 4px; flex-shrink: 0; }
-.gl-sec-name { flex: 1; font-size: 12px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gl-sec-meta { font-size: 10px; color: #94a3b8; flex-shrink: 0; }
-.gl-sec-pages { padding: 2px 0 6px 28px; }
-.gl-sec-page { padding: 4px 12px; font-size: 11px; color: #475569; cursor: pointer; border-radius: 4px; margin: 1px 6px; }
-.gl-sec-page:hover { background: #f1f5f9; }
-.gl-sec-page.on { background: #eef4ff; color: #1e40af; }
-
-/* 搜索结果卡片 */
-.gl-search-doc { margin: 8px 12px; padding: 12px 14px; border: 1px solid var(--mg-border); border-radius: 9px; cursor: pointer; transition: all .15s; }
+/* 搜索结果卡片（右栏） */
+.gl-search-doc { margin: 10px 14px 0; padding: 12px 14px; border: 1px solid var(--mg-border); border-radius: 9px; cursor: pointer; transition: all .15s; }
 .gl-search-doc:hover { background: #f8fafc; border-color: var(--mg-primary); }
 .gl-search-doc-name { font-size: 13px; font-weight: 500; line-height: 1.5; }
 .gl-search-doc-meta { font-size: 11px; color: #94a3b8; margin-top: 3px; }
-.gl-search-hit { margin: 6px 12px; padding: 10px 12px; border: 1px solid #eef2f7; border-radius: 8px; cursor: pointer; transition: all .15s; }
+.gl-search-hit { margin: 10px 14px 0; padding: 12px 14px; border: 1px solid #eef2f7; border-radius: 9px; cursor: pointer; transition: all .15s; background: #fcfdff; }
 .gl-search-hit:hover { background: #f8fafc; border-color: var(--mg-primary); }
 .gl-search-hit.on { background: #eef4ff; border-color: var(--mg-primary); }
 .gl-search-hit-src { font-size: 11px; color: var(--mg-primary); margin-bottom: 4px; }
-.gl-search-hit-text { font-size: 12px; color: #475569; line-height: 1.6; }
-.gl-search-hit-meta { font-size: 10px; color: #94a3b8; margin-top: 4px; display: flex; align-items: center; gap: 6px; }
+.gl-search-hit-text { font-size: 13px; color: #334155; line-height: 1.7; }
+.gl-search-hit-meta { font-size: 10px; color: #94a3b8; margin-top: 6px; display: flex; align-items: center; gap: 6px; }
 
 /* 右栏：段落 */
 .gl-chunks { min-width: 0; }
 .gl-open-pdf { margin-left: 8px; font-size: 12px; color: var(--mg-primary); text-decoration: none; white-space: nowrap; cursor: pointer; flex-shrink: 0; }
 .gl-open-pdf:hover { text-decoration: underline; }
-.gl-scroll { overflow-y: auto; padding: 4px 0 12px; }
+.gl-scroll { overflow-y: auto; padding: 4px 0 12px; flex: 1; min-height: 0; }
 .gl-chunk { margin: 10px 14px 0; padding: 12px 14px; border: 1px solid #eef2f7; border-radius: 9px; background: #fcfdff; }
 .gl-chunk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .gl-cid { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: #64748b; }
@@ -559,8 +543,7 @@ onUnmounted(() => clearTimeout(pollTimer))
 .gl-sec-tag { font-size: 11px; color: #64748b; background: #f1f5f9; border-radius: 4px; padding: 2px 6px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gl-pdf { margin-left: auto; font-size: 12px; color: #1e40af; text-decoration: underline; white-space: nowrap; }
 .gl-chunk-text { font-size: 13px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; color: #334155; }
-.gl-chunk-src { margin-top: 8px; font-size: 11px; color: #94a3b8; }
-.gl-empty { padding: 24px; color: #94a3b8; font-size: 13px; }
+.gl-empty { padding: 24px; color: #94a3b8; font-size: 13px; line-height: 1.8; }
 .gl-foot { flex-shrink: 0; font-size: 11px; color: #94a3b8; line-height: 1.6; }
 
 /* 上传 */
@@ -579,7 +562,6 @@ onUnmounted(() => clearTimeout(pollTimer))
 /* 响应式 */
 @media (max-width: 1200px) {
   .gl-grid { grid-template-columns: 220px minmax(0, 1fr); }
-  .gl-toc { display: none; }
   .gl-search-box input { width: 200px; }
 }
 @media (max-width: 768px) {
@@ -596,7 +578,6 @@ onUnmounted(() => clearTimeout(pollTimer))
     display: flex; flex-direction: column;
     max-height: 300px;
   }
-  .gl-toc { display: flex; }
   .gl-chunks { min-height: 420px; }
   .gl-scroll { overflow: visible; padding-bottom: 6px; }
   .gl-chunk { margin: 10px 10px 0; }
