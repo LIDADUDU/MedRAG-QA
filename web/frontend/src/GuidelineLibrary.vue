@@ -360,7 +360,7 @@ onUnmounted(() => {
         </div>
         <div class="gl-doc-scroll">
           <div v-for="d in docs" :key="d.doc_id" class="gl-doc" :class="{ on: d.doc_id === selectedDocId && !inSearch }" @click="jumpToDoc(d.doc_id)">
-            <div class="gl-doc-name">{{ d.guideline }}</div>
+            <div class="gl-doc-name">{{ d.guideline }}<span v-if="d.text_damaged" class="gl-dmg-tag" title="文本层损坏：提取文本不可清洗，已排除出问答检索">文本层损坏</span></div>
             <div class="gl-doc-meta">{{ d.n_pages }} 页 · {{ d.n_chunks }} 段</div>
             <div v-if="isAdmin" class="gl-doc-actions">
               <button class="gl-act gl-act--del" :disabled="manageBusy" @click.stop="softDeleteDoc(d)" title="软删除（可恢复）">删除</button>
@@ -391,6 +391,7 @@ onUnmounted(() => {
       <section class="gl-col gl-chunks">
         <div class="gl-col-title">
           <span class="gl-chunk-title-text">{{ inSearch ? (searchResults.mode === 'docs' ? '指南名检索结果' : '跨库命中段落') : (selectedDoc?.guideline || '段落原文') }}</span>
+          <span v-if="!inSearch && selectedDoc?.text_damaged" class="gl-dmg-chip" title="文本层损坏：提取文本不可清洗乱码，已排除出问答检索，仅供浏览">⚠ 文本层损坏 · 不参与问答</span>
           <span v-if="!inSearch && selectedDoc" class="gl-count">本页 {{ visibleChunks.length }} 段 / 共 {{ selectedDoc.n_chunks }} 段</span>
 
           <!-- 翻页器：左右翻页 / 输入页码跳转 -->
@@ -517,6 +518,8 @@ onUnmounted(() => {
 .gl-doc.on { background: #eef4ff; border-left: 3px solid #1e40af; padding-left: 11px; }
 .gl-doc-name { font-size: 13px; line-height: 1.5; }
 .gl-doc-meta { font-size: 11px; color: #94a3b8; margin-top: 3px; }
+.gl-dmg-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: #fef2f2; color: #b91c1c; font-size: 10px; font-weight: 600; vertical-align: 1px; }
+.gl-dmg-chip { flex-shrink: 0; padding: 2px 8px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 11px; font-weight: 600; }
 .gl-doc-actions { display: none; gap: 6px; margin-top: 6px; }
 .gl-doc:hover .gl-doc-actions { display: flex; }
 .gl-act { border: 1px solid var(--mg-border); background: var(--mg-surface); border-radius: 5px; padding: 2px 8px; font-size: 11px; cursor: pointer; transition: all .15s; }

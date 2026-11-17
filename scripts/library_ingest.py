@@ -33,6 +33,10 @@ import shutil
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+from utils.text_sanitize import assess_texts, strip_garble  # noqa: E402 乱码治理（S8-P8e）
+
 LIB_DIR = os.path.join(ROOT, "data", "library")
 JOBS_DIR = os.path.join(LIB_DIR, "jobs")
 PDFS_DIR = os.path.join(LIB_DIR, "pdfs")
@@ -100,9 +104,14 @@ def load_bgi():
 
 
 def build_flow_from_path(bgi, path):
-    """build_guideline_index.build_flow with a parameterised path (same logic)."""
+    """build_guideline_index.build_flow with a parameterised path (same logic).
+
+    S8-P8e 乱码治理：块文本先剔除 PUA/异体字游程再进 flow（页面文本同口径，
+    页码断言两侧一致）；损伤评估在剔除**之前**做（剔除会销毁信号），
+    质量结果随 5 元组返回供质检门用。GL 基准（data/docs_gl/）不经此路径。
+    """
     pdf = bgi.pymupdf.open(path)
-    flow, page_texts, figure_pages = [], {}, []
+    flow, page_texts, figure_pages, raw_segs = [], {}, [], []
     n_pages = pdf.page_count
     for pno in range(n_pages):
         page = pdf[pno]
@@ -111,11 +120,16 @@ def build_flow_from_path(bgi, path):
         if n_img >= 1 and n_chars < 120:
             figure_pages.append(pdf_page)
             continue
-        page_texts[pdf_page] = "\n".join(b["text"] for b in blocks)
-        for b in blocks:
-            flow.append((b["text"], pdf_page, bgi.is_heading(b["text"])))
+        raw_segs.extend(b["text"] for b in blocks)          # ③ 评估用原始文本
+        cleaned = [strip_garble(b["text"]) for b in blocks]  # ② 乱码剔除
+        page_texts[pdf_page] = "\n".join(cleaned)
+        for b, t in zip(blocks, cleaned):
+            if not t.strip():
+                continue
+            flow.append((t, pdf_page, bgi.is_heading(t)))
     pdf.close()
-    return flow, page_texts, figure_pages, n_pages
+    quality = assess_texts(raw_segs)
+    return flow, page_texts, figure_pages, n_pages, quality
 
 
 def summarize_doc(meta, chunks):
@@ -180,7 +194,7 @@ def main():
 
         bgi = load_bgi()
         set_job(job_id, stage="chunking", sha256=sha)
-        flow, page_texts, figure_pages, n_pages = build_flow_from_path(bgi, src)
+        flow, page_texts, figure_pages, n_pages, quality = build_flow_from_path(bgi, src)
         if not flow:
             raise RuntimeError("no extractable text layer (scanned PDF needs OCR)")
 
@@ -253,22 +267,32 @@ def main():
         # 任何失败只记录进 job，不影响 ingest 成功状态（fail-safe）。
         set_job(job_id, stage="index_add")
         idx_info = {"attempted": False}
+        # S8-P8e 质检门：文本层损坏 → 落库标记（sync 覆盖层）+ 跳过检索索引
+        # （浏览保留并显示标识，QA 检索由 _live_doc_ids 排除）。标记失败不阻断。
         try:
-            if ROOT not in sys.path:
-                sys.path.insert(0, ROOT)
-            from utils import library_index as lidx
-            if lidx.index_auto_refresh():
+            from utils import library_db as libdb
+            libdb.set_text_damaged(doc_id, quality.get("text_damaged", 0))
+        except Exception as e:  # noqa: BLE001
+            idx_info["mark_error"] = "%s: %s" % (type(e).__name__, e)
+        if quality.get("text_damaged"):
+            idx_info = {"attempted": False, "skipped": "text_damaged"}
+        else:
+            try:
+                from utils import library_index as lidx
+                if lidx.index_auto_refresh():
+                    idx_info = {"attempted": True,
+                                "result": lidx.add_doc(doc_id, chunks=chunks)}
+            except Exception as e:  # noqa: BLE001 - index add must never fail ingest
                 idx_info = {"attempted": True,
-                            "result": lidx.add_doc(doc_id, chunks=chunks)}
-        except Exception as e:  # noqa: BLE001 - index add must never fail ingest
-            idx_info = {"attempted": True,
-                        "error": "%s: %s" % (type(e).__name__, e)}
+                            "error": "%s: %s" % (type(e).__name__, e)}
 
         set_job(job_id, status="succeeded", stage="done", doc_id=doc_id,
                 guideline=name, n_pages=n_pages, n_chunks=len(chunks),
                 page_assert=stats, sha256=sha, finished_at=now(),
-                index_add=idx_info,
-                message="browse index updated; QA FAISS untouched")
+                index_add=idx_info, text_quality=quality,
+                message=("text layer damaged: marked and excluded from QA retrieval"
+                         if quality.get("text_damaged")
+                         else "browse index updated; QA FAISS untouched"))
         print("INGEST_OK %s %s chunks=%d" % (job_id, doc_id, len(chunks)), flush=True)
     except Exception as e:  # noqa: BLE001 - report every failure through the job file
         set_job(job_id, status="failed", stage="failed",

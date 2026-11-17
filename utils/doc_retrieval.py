@@ -275,8 +275,9 @@ def expand_queries(question: str, cfg: Dict[str, Any]) -> List[str]:
 
 
 def _live_doc_ids() -> Optional[set]:
-    """P2 过滤集合：docs.status='active' 的 doc_id 白名单（软删/硬删统一立即
-    生效——软删 status 变更、硬删整行消失，都不在 active 集合里）。
+    """P2 过滤集合：docs.status='active' 且非文本层损坏的 doc_id 白名单
+    （软删/硬删/质检门标记统一立即生效——软删 status 变更、硬删整行消失、
+    text_damaged=1（S8-P8e 不可清洗乱码）都不在集合里）。
     先增量同步 JSONL 再查，避免新上传尚未入库被误滤。
     任何故障返回 None = 不过滤（fail-safe，GL 基线零影响）。"""
     try:
@@ -284,7 +285,8 @@ def _live_doc_ids() -> Optional[set]:
         libdb.sync_from_jsonl()
         with libdb._db() as conn:
             rows = conn.execute(
-                "SELECT doc_id FROM docs WHERE status='active'").fetchall()
+                "SELECT doc_id FROM docs WHERE status='active' "
+                "AND COALESCE(text_damaged,0)=0").fetchall()
         return {r["doc_id"] for r in rows}
     except Exception:  # noqa: BLE001
         return None

@@ -45,6 +45,7 @@ def ensure_schema(conn=None):
                 guideline TEXT, sha256 TEXT, n_pages INTEGER, n_chunks INTEGER,
                 file TEXT, source TEXT,
                 status TEXT NOT NULL DEFAULT 'active',
+                text_damaged INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT, updated_at TEXT, uploaded_by TEXT,
                 doc_meta TEXT NOT NULL
             );
@@ -76,6 +77,12 @@ def ensure_schema(conn=None):
             );
             """
         )
+        # 旧库迁移：docs.text_damaged 覆盖层列（S8-P8e 质检门，sync 不覆盖）
+        try:
+            conn.execute("ALTER TABLE docs ADD COLUMN "
+                         "text_damaged INTEGER NOT NULL DEFAULT 0")
+        except Exception:  # noqa: BLE001 - 列已存在
+            pass
         conn.commit()
     finally:
         if own:
@@ -168,7 +175,8 @@ def load_catalog_and_chunks(include_deleted=False):
     with _db() as conn:
         dwhere = "" if include_deleted else " WHERE status='active'"
         cwhere = "" if include_deleted else " WHERE status='active'"
-        drows = conn.execute("SELECT doc_meta, status FROM docs" + dwhere + " ORDER BY rowid").fetchall()
+        drows = conn.execute("SELECT doc_meta, status, text_damaged FROM docs"
+                             + dwhere + " ORDER BY rowid").fetchall()
         crows = conn.execute(
             "SELECT chunk_meta FROM chunks" + cwhere + " ORDER BY rowid"
         ).fetchall()
@@ -180,6 +188,7 @@ def load_catalog_and_chunks(include_deleted=False):
     for r in drows:
         d = json.loads(r["doc_meta"])
         d["status"] = r["status"]  # 合并软删状态供回收站 UI 使用
+        d["text_damaged"] = int(r["text_damaged"] or 0)  # 质检门标记（S8-P8e）
         docs.append(d)
     chunks = [json.loads(r["chunk_meta"]) for r in crows]
     by_doc = {}
@@ -193,6 +202,21 @@ def load_catalog_and_chunks(include_deleted=False):
         pass
     catalog = {"n_docs": n_docs, "n_chunks": n_chunks, "built_at": built_at, "docs": docs}
     return catalog, chunks, by_doc
+
+
+def set_text_damaged(doc_id, flag):
+    """质检门标记（S8-P8e）：text_damaged 覆盖层列，sync 不覆盖（同 status 策略）。
+
+    语义：文本层损坏（不可清洗乱码）→ 1，QA 检索排除、浏览保留并显示标识。
+    """
+    ensure_schema()
+    sync_from_jsonl()
+    with _db() as conn:
+        conn.execute(
+            "UPDATE docs SET text_damaged=?, updated_at=? WHERE doc_id=?",
+            (1 if flag else 0, time.strftime("%Y-%m-%d %H:%M:%S"), doc_id))
+        conn.commit()
+    return {"ok": True, "doc_id": doc_id, "text_damaged": 1 if flag else 0}
 
 
 def soft_delete_doc(doc_id):
