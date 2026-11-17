@@ -26,14 +26,6 @@ const searchResults = ref(null)   // { mode:'chunks', q, n, items } | { mode:'do
 const searching = ref(false)
 const inSearch = computed(() => searchResults.value !== null)
 
-// ---- 指南列表本地筛选 ----
-const docFilter = ref('')
-const filteredDocs = computed(() => {
-  const kw = docFilter.value.trim().toLowerCase()
-  if (!kw) return docs.value
-  return docs.value.filter(d => (d.guideline || '').toLowerCase().includes(kw))
-})
-
 const selectedDoc = computed(() => docs.value.find(d => d.doc_id === selectedDocId.value) || null)
 
 // 当前页涉及的段落：起始页 ≤ N ≤ 结束页（跨页段两页都可见）
@@ -334,14 +326,13 @@ onUnmounted(() => {
       <div class="gl-search">
         <div class="gl-search-box">
           <input v-model="searchQuery" class="mg-input" :placeholder="searchScope === 'docs' ? '搜索指南名称…' : '跨库检索段落原文，如：二甲双胍…'" @keyup.enter="runSearch" />
-          <div class="gl-scope-toggle">
-            <button :class="{ on: searchScope === 'chunks' }" @click="searchScope = 'chunks'; clearSearch()">段落</button>
-            <button :class="{ on: searchScope === 'docs' }" @click="searchScope = 'docs'; clearSearch()">指南名</button>
-          </div>
+          <select v-model="searchScope" class="gl-scope-select" title="检索范围" @change="clearSearch()">
+            <option value="chunks">段落</option>
+            <option value="docs">指南名</option>
+          </select>
         </div>
         <button class="mg-btn mg-btn--primary" :disabled="searching" @click="runSearch">{{ searching ? '检索中…' : '检索' }}</button>
         <button v-if="inSearch" class="mg-btn" @click="clearSearch">清除</button>
-        <button v-if="isAdmin" class="mg-btn mg-btn--quiet" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
       </div>
     </div>
 
@@ -361,12 +352,14 @@ onUnmounted(() => {
     <div v-if="loading" class="gl-loading">正在加载文档库…</div>
 
     <div v-else class="gl-grid">
-      <!-- 左栏：指南列表（可筛选）+ 回收站 -->
+      <!-- 左栏：指南列表 + 回收站 -->
       <aside class="gl-col gl-docs">
-        <div class="gl-col-title">指南列表 <span class="gl-count">{{ filteredDocs.length }} 篇</span></div>
-        <input v-model="docFilter" class="gl-doc-filter" placeholder="筛选指南名称…" />
+        <div class="gl-col-title">
+          指南列表 <span class="gl-count">{{ docs.length }} 篇</span>
+          <button v-if="isAdmin" class="gl-add-btn" :class="{ on: uploadOpen }" @click="uploadOpen = !uploadOpen">{{ uploadOpen ? '收起' : '添加指南' }}</button>
+        </div>
         <div class="gl-doc-scroll">
-          <div v-for="d in filteredDocs" :key="d.doc_id" class="gl-doc" :class="{ on: d.doc_id === selectedDocId && !inSearch }" @click="jumpToDoc(d.doc_id)">
+          <div v-for="d in docs" :key="d.doc_id" class="gl-doc" :class="{ on: d.doc_id === selectedDocId && !inSearch }" @click="jumpToDoc(d.doc_id)">
             <div class="gl-doc-name">{{ d.guideline }}</div>
             <div class="gl-doc-meta">{{ d.n_pages }} 页 · {{ d.n_chunks }} 段</div>
             <div v-if="isAdmin" class="gl-doc-actions">
@@ -374,7 +367,7 @@ onUnmounted(() => {
               <button class="gl-act gl-act--purge" :disabled="manageBusy" @click.stop="hardDeleteDoc(d)" title="彻底删除（不可恢复）">彻底删除</button>
             </div>
           </div>
-          <div v-if="!filteredDocs.length" class="gl-empty" style="padding:16px 14px">无匹配指南。</div>
+          <div v-if="!docs.length" class="gl-empty" style="padding:16px 14px">暂无指南。</div>
         </div>
         <!-- 回收站（admin） -->
         <div v-if="isAdmin" class="gl-recycle-bar">
@@ -466,10 +459,22 @@ onUnmounted(() => {
 .gl-search { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .gl-search-box { display: flex; align-items: center; gap: 0; border: 1px solid var(--mg-border); border-radius: 8px; overflow: hidden; background: var(--mg-surface); }
 .gl-search-box input { width: 260px; border: none; border-radius: 0; padding: 8px 12px; font-size: 13px; outline: none; background: transparent; }
-.gl-scope-toggle { display: flex; flex-shrink: 0; }
-.gl-scope-toggle button { padding: 8px 14px; border: none; background: transparent; font-size: 12px; color: var(--mg-muted); cursor: pointer; border-left: 1px solid var(--mg-border); transition: all .15s; }
-.gl-scope-toggle button.on { background: var(--mg-primary, #1e40af); color: #fff; }
-.gl-scope-toggle button:hover:not(.on) { background: var(--mg-hover, #f1f5f9); }
+.gl-scope-select {
+  flex-shrink: 0;
+  border: none;
+  border-left: 1px solid var(--mg-border);
+  border-radius: 0;
+  padding: 8px 22px 8px 12px;
+  font-size: 12px;
+  color: var(--mg-muted);
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%2394a3b8'/%3E%3C/svg%3E") no-repeat right 8px center;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  cursor: pointer;
+  transition: color .15s;
+}
+.gl-scope-select:hover { color: var(--mg-text); }
 .gl-error { padding: 10px 14px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
 .gl-loading { padding: 20px; color: #64748b; font-size: 13px; }
 
@@ -490,7 +495,22 @@ onUnmounted(() => {
 .gl-pg-total { font-size: 12px; font-weight: 400; color: #94a3b8; white-space: nowrap; }
 
 /* 左栏：指南列表 */
-.gl-doc-filter { margin: 8px 10px 4px; padding: 7px 10px; border: 1px solid var(--mg-border); border-radius: 7px; font-size: 12px; outline: none; background: var(--mg-surface); flex-shrink: 0; }
+.gl-add-btn {
+  margin-left: 2px;
+  padding: 3px 10px;
+  border: 1px solid var(--mg-border);
+  background: var(--mg-surface);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--mg-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .15s;
+  flex-shrink: 0;
+}
+.gl-add-btn:hover { color: var(--mg-primary); border-color: var(--mg-primary); }
+.gl-add-btn.on { background: var(--mg-primary, #1e40af); border-color: var(--mg-primary, #1e40af); color: #fff; }
 .gl-doc-scroll { flex: 1; overflow-y: auto; min-height: 0; }
 .gl-doc { padding: 11px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer; position: relative; }
 .gl-doc:hover { background: #f8fafc; }
