@@ -32,6 +32,11 @@ else
   systemctl is-active --quiet neo4j && ok "neo4j 已启动" || fail "neo4j 启动失败"
 fi
 
+# 依赖体检需要用 med 环境的 python 读取 config.yaml（系统 python 无 yaml 模块）
+# 提前激活，后续 ④ web 启动共用同一环境
+source /home/yxxxzy/miniconda3/etc/profile.d/conda.sh
+conda activate med
+
 # ---------- ③ 依赖体检（ollama API + Neo4j 连接） ----------
 echo "--- 依赖体检 ---"
 curl -s http://localhost:11434/api/version >/dev/null && ok "ollama API 就绪" || fail "ollama API 无响应"
@@ -41,8 +46,6 @@ NEO4J_PASSWORD="$NEO4J_PWD" cypher-shell -a bolt://localhost:7687 -u neo4j --non
 unset NEO4J_PWD
 
 # ---------- ④ web 双服务：启动 + 分项验证 ----------
-source /home/yxxxzy/miniconda3/etc/profile.d/conda.sh
-conda activate med
 cd /data/medigraph/MediGraphRAG
 if ss -tlnp 2>/dev/null | grep -q ":8000" && ss -tlnp 2>/dev/null | grep -q ":5173"; then
   skip "Web 双服务已在运行"
@@ -56,7 +59,11 @@ else
 fi
 
 # ---------- ⑤ 验收（逐项起 + 逐项验） ----------
-sleep 20
+# 后端启动需加载 embedding 模型（约 40s~1min），轮询 /health 最多等 3 分钟
+for i in $(seq 1 36); do
+  curl -s -o /dev/null http://localhost:8000/health && break
+  sleep 5
+done
 echo "--- 验收 ---"
 
 # 后端 8000：端口 + HTTP
