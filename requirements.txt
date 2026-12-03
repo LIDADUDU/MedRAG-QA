@@ -1,19 +1,32 @@
-langchain
+# MediGraphRAG 依赖清单（Python 3.10，conda 环境实测版本）
+# 安装：pip install -r requirements.txt
+# 系统级依赖（不在 pip 内，见 README）：Neo4j、Ollama、Node.js
+
+# --- Web 服务 ---
+fastapi==0.159.1
+uvicorn==0.54.0
+pydantic>=2.0
+
+# --- 图谱与检索 ---
+neo4j==6.4.1
+faiss-gpu==1.15.1        ; sys_platform == "linux"
+faiss-cpu==1.11.0        ; sys_platform != "linux"
+numpy==1.26.4
+
+# --- 模型推理（Embedding / Rerank / 本地 LLM 调用）---
+torch==2.14.1
+transformers==5.20.2
+sentencepiece==0.2.2
+
+# --- 文档处理 ---
+pymupdf==1.28.2          # PDF 文本层抽取（import 名 fitz）
+
+# --- 配置与工具 ---
+PyYAML==6.0.3
+tqdm==4.64.0
+pandas==2.3.3
+
+# --- 原作者框架遗留依赖（部分受控模块仍引用，如需裁剪先改 import）---
+langchain-core
 langchain-community==0.3.1
-
-pandas
-tqdm
-
-gensim
-transformers
-
-redis
-neo4j
-faiss-gpu
-yaml
-pyyaml
-numpy
-
 metagpt
-
-fastapi

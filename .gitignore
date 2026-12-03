@@ -21,7 +21,14 @@ web/frontend/node_modules/
 web/frontend/dist/
 
 # ---------- large assets: exclude whole dirs so git can prune ----------
-data/
+data/*
+!data/graph/
+!data/knowledge/
+!data/guidelines_samples/
+data/graph/*
+!data/graph/graph.json
+data/knowledge/*
+!data/knowledge/knowledge.json
 model/
 docx/
 save/
